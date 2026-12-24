@@ -9,13 +9,13 @@ class AppConfig {
   /// URL проекта Supabase: Dashboard -> Settings -> API -> Project URL.
   static const supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
-    defaultValue: '',
+    defaultValue: 'https://uewystgvlbwarqpswcwx.supabase.co',
   );
 
   /// Публичный anon-ключ: Dashboard -> Settings -> API -> anon public.
   static const supabaseAnonKey = String.fromEnvironment(
     'SUPABASE_ANON_KEY',
-    defaultValue: '',
+    defaultValue: 'sb_publishable_vOdXaFJiFZU22Hst2sucew_ukaXL66b',
   );
 
   /// Репозиторий GitHub для проверки обновлений (формат "owner/repo").
