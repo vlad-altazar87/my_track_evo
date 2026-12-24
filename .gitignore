@@ -29,3 +29,4 @@ android/app/*.jks
 # Прочее
 *.log
 .env
+.qwen/
