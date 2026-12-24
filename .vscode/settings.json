@@ -1,0 +1,13 @@
+{
+  "dart.flutterSdkPath": "S:\\SDK\\flutter",
+  "dart.analyzeAngularTemplates": false,
+  "editor.formatOnSave": true,
+  "[dart]": {
+    "editor.defaultFormatter": "Dart-Code.dart-code",
+    "editor.tabSize": 2
+  },
+  "files.exclude": {
+    "**/.dart_tool": true,
+    "**/build": true
+  }
+}

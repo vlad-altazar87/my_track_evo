@@ -1,0 +1,46 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class AuthService {
+  AuthService(this._client);
+
+  final SupabaseClient _client;
+
+  User? get currentUser => _client.auth.currentUser;
+  Stream<AuthState> get onAuthStateChange => _client.auth.onAuthStateChange;
+
+  Future<void> signUp({
+    required String email,
+    required String password,
+    required String displayName,
+  }) async {
+    await _client.auth.signUp(
+      email: email,
+      password: password,
+      data: {'display_name': displayName},
+    );
+  }
+
+  Future<void> signIn({required String email, required String password}) async {
+    await _client.auth.signInWithPassword(email: email, password: password);
+  }
+
+  Future<void> signOut() => _client.auth.signOut();
+
+  /// Полное удаление профиля и всех данных (RPC delete_account в schema.sql).
+  Future<void> deleteAccount() async {
+    await _client.rpc('delete_account');
+    await _client.auth.signOut();
+  }
+
+  Future<String> displayName() async {
+    final user = currentUser;
+    if (user == null) return '';
+    final row = await _client
+        .from('profiles')
+        .select('display_name')
+        .eq('id', user.id)
+        .maybeSingle();
+    final name = row?['display_name'] as String? ?? '';
+    return name.isNotEmpty ? name : (user.email ?? '');
+  }
+}

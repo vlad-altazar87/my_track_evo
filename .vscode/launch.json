@@ -1,0 +1,41 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Windows (dev)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "windows",
+      "args": [
+        "--dart-define=SUPABASE_URL=ВСТАВЬТЕ_PROJECT_URL",
+        "--dart-define=SUPABASE_ANON_KEY=ВСТАВЬТЕ_ANON_KEY",
+        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+      ]
+    },
+    {
+      "name": "Android (dev)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define=SUPABASE_URL=ВСТАВЬТЕ_PROJECT_URL",
+        "--dart-define=SUPABASE_ANON_KEY=ВСТАВЬТЕ_ANON_KEY",
+        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+      ]
+    },
+    {
+      "name": "Windows (release)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "windows",
+      "flutterMode": "release",
+      "args": [
+        "--dart-define=SUPABASE_URL=ВСТАВЬТЕ_PROJECT_URL",
+        "--dart-define=SUPABASE_ANON_KEY=ВСТАВЬТЕ_ANON_KEY",
+        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+      ]
+    }
+  ]
+}

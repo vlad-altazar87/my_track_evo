@@ -1,0 +1,29 @@
+/// Конфигурация приложения.
+///
+/// Значения можно задать двумя способами:
+/// 1. через --dart-define при запуске/сборке (см. .vscode/launch.json);
+/// 2. вписав значения прямо в defaultValue ниже.
+library;
+
+class AppConfig {
+  /// URL проекта Supabase: Dashboard -> Settings -> API -> Project URL.
+  static const supabaseUrl = String.fromEnvironment(
+    'SUPABASE_URL',
+    defaultValue: '',
+  );
+
+  /// Публичный anon-ключ: Dashboard -> Settings -> API -> anon public.
+  static const supabaseAnonKey = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+    defaultValue: '',
+  );
+
+  /// Репозиторий GitHub для проверки обновлений (формат "owner/repo").
+  static const githubRepo = String.fromEnvironment(
+    'GITHUB_REPO',
+    defaultValue: '',
+  );
+
+  static bool get isSupabaseConfigured =>
+      supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+}

@@ -1,0 +1,145 @@
+# AGENTS.md — My Track Evo
+
+Руководство для ИИ-агентов и разработчиков, работающих над этим проектом.
+
+## Что это
+
+**My Track Evo** — кроссплатформенный трекер задач для **Windows и Android**
+с облачной базой данных. Пользователь создаёт профиль (e-mail + пароль),
+данные хранятся в его личном пространстве Supabase и доступны с любого
+устройства после входа.
+
+Автор проекта: Vladimir Deryabov (vladimir.deryabov@yandex.ru).
+
+## Стек технологий
+
+| Слой | Технология |
+|---|---|
+| UI / клиент | **Flutter 3.50+ / Dart 3**, Material 3 |
+| Платформы | Windows (desktop), Android (minSdk 21+) |
+| Бэкенд | **Supabase** (бесплатный тариф): PostgreSQL + Auth + Storage + Realtime |
+| Состояние | **provider** (ChangeNotifier): `AppState`, `ThemeProvider` |
+| Картинки | Supabase Storage (приватный бакет `card-images`), `file_picker` (проводник), `pasteboard` (буфер обмена) |
+| Локальные настройки | `shared_preferences` (выбранная тема) |
+| Обновления | GitHub Releases + `http`, `package_info_plus`, `open_filex`, `path_provider` |
+| CI/CD | GitHub Actions (`.github/workflows/release.yml`) |
+
+## Функциональные требования (реализованы)
+
+1. **Профиль**: регистрация/вход (e-mail = логин, пароль ≥ 6 символов).
+   При регистрации триггер БД создаёт профиль. Удаление профиля — в настройках
+   (RPC `delete_account()`, двойное подтверждение, каскадное удаление данных).
+2. **Разделы**: создание, переименование, удаление (меню в drawer).
+3. **Доска раздела**: три столбца «Сделать» (`todo`), «В процессе» (`doing`),
+   «Готово» (`done`). Карточку можно создать в любом столбце (кнопка «+»
+   в заголовке столбца или FAB). Перемещение — drag-and-drop
+   (мышью на Windows, долгим нажатием на Android) или сменой столбца
+   в редакторе карточки.
+4. **Отметки времени**: `created_at` («Создана») ставится при создании;
+   `done_at` («Сделана») — при попадании в «Готово» (снимается при уходе);
+   `archived_at` («В архиве») — при переносе в архив.
+5. **Три вида отображения** (переключатель кнопками): «Только список»,
+   «Расширенный вид» (канбан), «Плитка» (сетка небольших читаемых
+   картинок/цветных заглушек карточек).
+6. **Карточка**: один клик открывает окно с названием, описанием, картинкой.
+   Картинка JPG/PNG — из проводника или буфера обмена, при создании или
+   изменении. Без картинки — выбор одного из 10 базовых цветов
+   (по умолчанию серый, палитра `AppCardColors`).
+   Кнопки: «Удалить», «Изменить» (сохранить), «Архив».
+7. **Архив**: у каждого раздела свой архив, не виден на доске, открывается
+   кнопкой «Архив». Карточка получает отметку «В архиве» с датой.
+   Из архива можно вернуть или удалить карточку.
+8. **Поиск**: строка поиска по всем разделам (title/description, ilike).
+9. **Темы**: три базовые цветовые темы — Светлая, Тёмная, Океан
+   (`AppThemeKind`), выбор в настройках, сохраняется локально.
+10. **Синхронизация**: Supabase Realtime (postgres_changes) обновляет
+    состояние при изменениях с других устройств.
+
+## Структура проекта
+
+```
+lib/
+  main.dart                 # вход, Supabase.initialize, провайдеры, auth-gate
+  config.dart               # SUPABASE_URL / SUPABASE_ANON_KEY / GITHUB_REPO (dart-define)
+  models/                   # Section, TaskCard (+ CardStatus)
+  services/
+    auth_service.dart       # регистрация/вход/выход/удаление аккаунта
+    data_service.dart       # CRUD разделов/карточек, поиск
+    storage_service.dart    # картинки: upload/download/delete + кэш в памяти
+    clipboard_service.dart  # картинка из буфера обмена (pasteboard)
+    update_service.dart     # GitHub Releases: проверка, скачивание, установка
+  state/
+    app_state.dart          # разделы/карточки/архив, realtime, BoardView
+    theme_provider.dart     # выбранная тема (shared_preferences)
+  theme/app_themes.dart     # 3 темы + 10 цветов карточек (AppCardColors)
+  screens/                  # auth, home (drawer разделов), board (3 вида),
+                            # card_editor (диалог), archive, search, settings, setup
+  widgets/                  # CardImage, DateChips, CardColorPicker
+supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, storage, RPC, realtime
+.github/workflows/release.yml  # сборка Windows + Android и публикация релиза
+.vscode/                    # launch.json / tasks.json для dev-запуска
+```
+
+## База данных (Supabase)
+
+Схема полностью в `supabase/schema.sql` (идемпотентна). Таблицы:
+- `profiles` (id → auth.users, display_name)
+- `sections` (user_id, name, position)
+- `cards` (section_id, user_id, title, description, status, color,
+  image_path, position, created_at, done_at, archived_at)
+
+**RLS обязателен**: каждая таблица фильтрует `user_id = auth.uid()`.
+Никогда не отключайте RLS и не используйте service_role-ключ в клиенте.
+Бакет `card-images` приватный; путь файла `<uid>/<cardId>.<ext>`,
+политика storage проверяет первый сегмент пути = uid.
+Удаление аккаунта — только через RPC `delete_account()` (security definer).
+
+## Конфигурация и запуск (dev)
+
+Параметры задаются через `--dart-define` (уже прописаны в `.vscode/launch.json`,
+значения-заглушки нужно заменить) либо в `defaultValue` в `lib/config.dart`:
+- `SUPABASE_URL`, `SUPABASE_ANON_KEY` — Dashboard → Settings → API;
+- `GITHUB_REPO` — `owner/repo` для проверки обновлений.
+
+В Supabase Dashboard рекомендуется отключить «Confirm email»
+(Authentication → Providers → Email), чтобы вход работал сразу после регистрации.
+
+Команды (пути к SDK на этой машине: `S:\SDK\flutter`, Android SDK `S:\SDK\android-sdk`):
+
+```
+flutter pub get
+flutter run -d windows --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...
+flutter run -d <android-device-id> --dart-define=...      # adb devices / flutter devices
+flutter analyze
+flutter test
+flutter build windows --release
+flutter build apk --release
+```
+
+В VS Code: F5 → конфигурации «Windows (dev)» / «Android (dev)».
+Расширения: Dart-Code.dart-code, Dart-Code.flutter (см. .vscode/extensions.json).
+
+## Обновления клиентов
+
+Механизм: **GitHub Releases**. Тег `vX.Y.Z` запускает workflow, который
+собирает Windows-архив и Android APK и прикрепляет их к релизу.
+Клиент (`UpdateService`) сравнивает версию из `pubspec.yaml`
+(`package_info_plus`) с `tag_name` последнего релиза:
+- **Windows**: скачивает `.exe`/`.zip` в «Загрузки» и открывает;
+- **Android**: скачивает APK и открывает системным установщиком
+  (нужны `REQUEST_INSTALL_PACKAGES` и FileProvider — уже настроены).
+Версия в `pubspec.yaml` (`version: X.Y.Z+N`) должна повышаться перед тегом.
+
+## Правила для агентов
+
+- Язык UI и комментариев — **русский**; идентификаторы кода — английские.
+- Material 3, скругления 12–20, темы только через `AppThemeKind`;
+  не хардкодить цвета интерфейса (цвета карточек — только `AppCardColors`).
+- Все мутации данных идут через `AppState` → сервисы → Supabase;
+  не обращаться к Supabase напрямую из виджетов.
+- Даты хранить в UTC (`timestamptz`), показывать локальные (`formatDate`).
+- После изменений запускать `flutter analyze`; тесты — `flutter test`.
+- Не коммитить секреты: anon-ключ публичный по природе, но service_role-ключ
+  запрещён в коде и конфигурации клиента.
+- Windows-сборка требует VS Build Tools 2022 (workload VCTools);
+  Android — JDK 17 и Android SDK (platform-tools, platforms;android-36, build-tools).
