@@ -15,7 +15,7 @@
 
 | Слой | Технология |
 |---|---|
-| UI / клиент | **Flutter 3.50+ / Dart 3**, Material 3 |
+| UI / клиент | **Flutter 3.50+ / Dart 3**, Material 3 через `package:material_ui` (в SDK 3.50 `flutter/material.dart` устарел) |
 | Платформы | Windows (desktop), Android (minSdk 21+) |
 | Бэкенд | **Supabase** (бесплатный тариф): PostgreSQL + Auth + Storage + Realtime |
 | Состояние | **provider** (ChangeNotifier): `AppState`, `ThemeProvider` |
