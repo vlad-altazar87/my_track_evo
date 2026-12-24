@@ -11,6 +11,8 @@ import 'archive_screen.dart';
 import 'card_editor_screen.dart';
 
 /// Доска раздела: три столбца и три вида отображения.
+/// На узком экране показывается один столбец на всю ширину,
+/// переключение между столбцами — кнопками с иконками.
 class BoardScreen extends StatelessWidget {
   const BoardScreen({super.key, required this.section});
 
@@ -19,62 +21,195 @@ class BoardScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    return Column(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 860;
+        void openArchive() => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => ArchiveScreen(section: section),
+              ),
+            );
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SegmentedButton<BoardView>(
+                        showSelectedIcon: false,
+                        segments: [
+                          ButtonSegment(
+                            value: BoardView.list,
+                            icon: const Icon(Icons.view_list_outlined, size: 18),
+                            label: wide ? const Text('Только список') : null,
+                          ),
+                          ButtonSegment(
+                            value: BoardView.extended,
+                            icon: const Icon(Icons.view_kanban_outlined, size: 18),
+                            label: wide ? const Text('Расширенный вид') : null,
+                          ),
+                          ButtonSegment(
+                            value: BoardView.tiles,
+                            icon: const Icon(Icons.grid_view_outlined, size: 18),
+                            label: wide ? const Text('Плитка') : null,
+                          ),
+                        ],
+                        selected: {state.view},
+                        onSelectionChanged: (s) => state.setView(s.first),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (wide)
+                    OutlinedButton.icon(
+                      onPressed: openArchive,
+                      icon: const Icon(Icons.archive_outlined, size: 18),
+                      label: const Text('Архив'),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'Архив',
+                      icon: const Icon(Icons.archive_outlined),
+                      onPressed: openArchive,
+                    ),
+                ],
+              ),
+            ),
+            if (!wide)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                child: _MobileColumnSwitcher(section: section),
+              ),
+            Expanded(
+              child: wide
+                  ? switch (state.view) {
+                      BoardView.extended => _KanbanView(section: section),
+                      BoardView.list => _StatusColumnsView(
+                          section: section, bodyBuilder: _listBody),
+                      BoardView.tiles => _StatusColumnsView(
+                          section: section, bodyBuilder: _tilesBody),
+                    }
+                  : _SingleColumnView(section: section),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Переключатель столбцов на узком экране: иконка статуса и счётчик.
+/// Кнопка также принимает перетаскиваемую карточку — смена столбца
+/// без необходимости показывать все три столбца сразу.
+class _MobileColumnSwitcher extends StatelessWidget {
+  const _MobileColumnSwitcher({required this.section});
+
+  final Section section;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SegmentedButton<BoardView>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(
-                        value: BoardView.list,
-                        icon: Icon(Icons.view_list_outlined, size: 18),
-                        label: Text('Только список'),
-                      ),
-                      ButtonSegment(
-                        value: BoardView.extended,
-                        icon: Icon(Icons.view_kanban_outlined, size: 18),
-                        label: Text('Расширенный вид'),
-                      ),
-                      ButtonSegment(
-                        value: BoardView.tiles,
-                        icon: Icon(Icons.grid_view_outlined, size: 18),
-                        label: Text('Плитка'),
-                      ),
-                    ],
-                    selected: {state.view},
-                    onSelectionChanged: (s) => state.setView(s.first),
+        for (final status in CardStatus.values) ...[
+          Expanded(
+            child: DragTarget<TaskCard>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data.status != status,
+              onAcceptWithDetails: (details) =>
+                  context.read<AppState>().moveCard(details.data, status),
+              builder: (context, candidate, rejected) {
+                final highlight = candidate.isNotEmpty;
+                final selected = state.mobileColumn == status;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? scheme.primaryContainer
+                        : scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: highlight ? scheme.primary : Colors.transparent,
+                      width: 1.5,
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ArchiveScreen(section: section),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () =>
+                          context.read<AppState>().setMobileColumn(status),
+                      child: Tooltip(
+                        message: status.title,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                _statusIcon(status),
+                                size: 20,
+                                color: selected
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${state.cardsOf(section.id, status: status).length}',
+                                style:
+                                    Theme.of(context).textTheme.labelLarge,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                icon: const Icon(Icons.archive_outlined, size: 18),
-                label: const Text('Архив'),
-              ),
-            ],
+                );
+              },
+            ),
           ),
-        ),
-        Expanded(
-          child: switch (state.view) {
-            BoardView.extended => _KanbanView(section: section),
-            BoardView.list =>
-              _StatusColumnsView(section: section, bodyBuilder: _listBody),
-            BoardView.tiles =>
-              _StatusColumnsView(section: section, bodyBuilder: _tilesBody),
-          },
-        ),
+          if (status != CardStatus.values.last) const SizedBox(width: 8),
+        ],
       ],
+    );
+  }
+}
+
+/// Один столбец выбранного статуса на всю ширину узкого экрана.
+class _SingleColumnView extends StatelessWidget {
+  const _SingleColumnView({required this.section});
+
+  final Section section;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final status = state.mobileColumn;
+    final cards = state.cardsOf(section.id, status: status);
+    final column = switch (state.view) {
+      BoardView.extended =>
+        _KanbanColumn(section: section, status: status, cards: cards),
+      BoardView.list => _DropColumn(
+          section: section,
+          status: status,
+          cards: cards,
+          child: _listBody(context, status, cards),
+        ),
+      BoardView.tiles => _DropColumn(
+          section: section,
+          status: status,
+          cards: cards,
+          child: _tilesBody(context, status, cards),
+        ),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: column,
     );
   }
 }
@@ -89,42 +224,24 @@ class _KanbanView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 860;
-        final columns = CardStatus.values.map((status) {
-          final cards = state.cardsOf(section.id, status: status);
-          final column = _KanbanColumn(
+    final columns = [
+      for (final status in CardStatus.values)
+        Expanded(
+          child: _KanbanColumn(
             section: section,
             status: status,
-            cards: cards,
-          );
-          return wide
-              ? Expanded(child: column)
-              : SizedBox(width: 300, child: column);
-        }).toList();
-        if (wide) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final c in columns) ...[
-                c,
-                if (c != columns.last) const SizedBox(width: 8),
-              ],
-            ],
-          );
-        }
-        return ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          children: [
-            for (final c in columns) ...[
-              c,
-              if (c != columns.last) const SizedBox(width: 8),
-            ],
-          ],
-        );
-      },
+            cards: state.cardsOf(section.id, status: status),
+          ),
+        ),
+    ];
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final c in columns) ...[
+          c,
+          if (c != columns.last) const SizedBox(width: 8),
+        ],
+      ],
     );
   }
 }
@@ -333,44 +450,26 @@ class _StatusColumnsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 860;
-        final columns = <Widget>[];
-        for (final status in CardStatus.values) {
-          final cards = state.cardsOf(section.id, status: status);
-          final column = _DropColumn(
-            section: section,
-            status: status,
-            cards: cards,
-            child: bodyBuilder(context, status, cards),
-          );
-          columns.add(wide
-              ? Expanded(child: column)
-              : SizedBox(width: 300, child: column));
-        }
-        if (wide) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final c in columns) ...[
-                c,
-                if (c != columns.last) const SizedBox(width: 8),
-              ],
-            ],
-          );
-        }
-        return ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          children: [
-            for (final c in columns) ...[
-              c,
-              if (c != columns.last) const SizedBox(width: 8),
-            ],
-          ],
-        );
-      },
+    final columns = <Widget>[];
+    for (final status in CardStatus.values) {
+      final cards = state.cardsOf(section.id, status: status);
+      columns.add(Expanded(
+        child: _DropColumn(
+          section: section,
+          status: status,
+          cards: cards,
+          child: bodyBuilder(context, status, cards),
+        ),
+      ));
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final c in columns) ...[
+          c,
+          if (c != columns.last) const SizedBox(width: 8),
+        ],
+      ],
     );
   }
 }

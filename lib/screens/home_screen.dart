@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../models/section.dart';
+import '../models/task_card.dart';
 import '../state/app_state.dart';
 import 'board_screen.dart';
 import 'card_editor_screen.dart';
@@ -255,7 +256,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ? null
           : FloatingActionButton.extended(
               onPressed: () => CardEditorDialog.show(context,
-                  sectionId: selected.id),
+                  sectionId: selected.id,
+                  initialStatus: MediaQuery.of(context).size.width < 860
+                      ? state.mobileColumn
+                      : CardStatus.todo),
               icon: const Icon(Icons.add),
               label: const Text('Карточка'),
             ),

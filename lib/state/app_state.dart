@@ -24,6 +24,9 @@ class AppState extends ChangeNotifier {
   String? error;
   BoardView view = BoardView.extended;
 
+  /// Столбец, который показан на узком экране (по одному столбцу).
+  CardStatus mobileColumn = CardStatus.todo;
+
   RealtimeChannel? _channel;
   Timer? _refreshDebounce;
 
@@ -38,6 +41,11 @@ class AppState extends ChangeNotifier {
 
   void setView(BoardView view) {
     this.view = view;
+    notifyListeners();
+  }
+
+  void setMobileColumn(CardStatus status) {
+    mobileColumn = status;
     notifyListeners();
   }
 

@@ -207,6 +207,33 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     final card = widget.card;
     final isWide = MediaQuery.of(context).size.width >= 640;
 
+    final deleteButton = TextButton.icon(
+      onPressed: _busy ? null : _delete,
+      style: TextButton.styleFrom(foregroundColor: scheme.error),
+      icon: const Icon(Icons.delete_outline, size: 18),
+      label: const Text('Удалить'),
+    );
+    final archiveButton = card == null
+        ? null
+        : OutlinedButton.icon(
+            onPressed: _busy ? null : _archive,
+            icon: Icon(
+                card.isArchived
+                    ? Icons.unarchive_outlined
+                    : Icons.archive_outlined,
+                size: 18),
+            label: Text(card.isArchived ? 'Из архива' : 'Архив'),
+          );
+    final saveButton = FilledButton(
+      onPressed: _busy ? null : _save,
+      child: _busy
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2))
+          : Text(_isCreate ? 'Создать' : 'Изменить'),
+    );
+
     final content = SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -297,51 +324,50 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
           const SizedBox(height: 16),
           Text('Столбец', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<CardStatus>(
-            segments: CardStatus.values
-                .map((s) => ButtonSegment(value: s, label: Text(s.title)))
-                .toList(),
-            selected: {_status},
-            onSelectionChanged: (s) => setState(() => _status = s.first),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<CardStatus>(
+              segments: CardStatus.values
+                  .map((s) => ButtonSegment(value: s, label: Text(s.title)))
+                  .toList(),
+              selected: {_status},
+              onSelectionChanged: (s) => setState(() => _status = s.first),
+            ),
           ),
           if (card != null) ...[
             const SizedBox(height: 16),
             DateChips(card: card),
           ],
           const SizedBox(height: 24),
-          Row(
-            children: [
-              if (!_isCreate) ...[
-                TextButton.icon(
-                  onPressed: _busy ? null : _delete,
-                  style: TextButton.styleFrom(foregroundColor: scheme.error),
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  label: const Text('Удалить'),
-                ),
-                const SizedBox(width: 4),
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _archive,
-                  icon: Icon(
-                      card!.isArchived
-                          ? Icons.unarchive_outlined
-                          : Icons.archive_outlined,
-                      size: 18),
-                  label: Text(card.isArchived ? 'Из архива' : 'Архив'),
-                ),
+          if (isWide)
+            Row(
+              children: [
+                if (!_isCreate) ...[
+                  deleteButton,
+                  const SizedBox(width: 4),
+                  archiveButton!,
+                ],
                 const Spacer(),
-              ] else
-                const Spacer(),
-              FilledButton(
-                onPressed: _busy ? null : _save,
-                child: _busy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : Text(_isCreate ? 'Создать' : 'Изменить'),
-              ),
-            ],
-          ),
+                saveButton,
+              ],
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!_isCreate) ...[
+                  Row(
+                    children: [
+                      deleteButton,
+                      const SizedBox(width: 4),
+                      archiveButton!,
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                saveButton,
+              ],
+            ),
         ],
       ),
     );
