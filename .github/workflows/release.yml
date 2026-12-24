@@ -17,10 +17,11 @@ jobs:
           channel: stable
       - run: flutter pub get
       - name: Build Windows
+        # Supabase URL и publishable-ключ — публичные значения из defaultValue
+        # в lib/config.dart; секреты для них не используются (ошибка в секрете
+        # SUPABASE_URL сломала вход в релизах v1.1.0/v1.1.1).
         run: >
           flutter build windows --release
-          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
-          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
           --dart-define=GITHUB_REPO=${{ github.repository }}
       - name: Archive
         shell: pwsh
@@ -57,10 +58,9 @@ jobs:
           } > android/key.properties
       - run: flutter pub get
       - name: Build APK
+        # Supabase берётся из defaultValue в lib/config.dart (см. Build Windows).
         run: >
           flutter build apk --release
-          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
-          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
           --dart-define=GITHUB_REPO=${{ github.repository }}
       - name: Rename APK
         run: cp build/app/outputs/flutter-apk/app-release.apk my_track_evo-android.apk

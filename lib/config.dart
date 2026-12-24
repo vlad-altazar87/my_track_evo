@@ -25,5 +25,12 @@ class AppConfig {
   );
 
   static bool get isSupabaseConfigured =>
-      supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+      isValidProjectUrl(supabaseUrl) && supabaseAnonKey.isNotEmpty;
+
+  /// URL обязан быть абсолютным https-адресом: иначе Supabase строит запросы
+  /// вида «<ключ>/auth/v1/token» и вход падает с «No host specified in URI».
+  static bool isValidProjectUrl(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  }
 }
