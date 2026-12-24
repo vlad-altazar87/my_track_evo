@@ -8,7 +8,7 @@ String formatDate(DateTime d) {
   return '${two(l.day)}.${two(l.month)}.${l.year} ${two(l.hour)}:${two(l.minute)}';
 }
 
-/// Отметки карточки: «Создана», «Сделана», «В архиве».
+/// Отметки карточки: «Создана», «Начата», «Сделана», «В архиве».
 class DateChips extends StatelessWidget {
   const DateChips({super.key, required this.card, this.compact = false});
 
@@ -21,6 +21,9 @@ class DateChips extends StatelessWidget {
     final chips = <Widget>[
       _chip(context, 'Создана ${formatDate(card.createdAt)}',
           scheme.surfaceContainerHighest),
+      if (card.startedAt != null)
+        _chip(context, 'Начата ${formatDate(card.startedAt!)}',
+            scheme.secondaryContainer),
       if (card.doneAt != null)
         _chip(context, 'Сделана ${formatDate(card.doneAt!)}',
             scheme.primaryContainer),

@@ -52,11 +52,15 @@ create table if not exists public.cards (
   image_path text,
   position double precision not null default 0,
   created_at timestamptz not null default now(),
+  started_at timestamptz,
   done_at timestamptz,
   archived_at timestamptz
 );
 create index if not exists cards_section_idx on public.cards (section_id, status, position);
 create index if not exists cards_user_idx on public.cards (user_id);
+
+-- Отметка «Начата» для баз, созданных до её появления.
+alter table public.cards add column if not exists started_at timestamptz;
 
 -- ---------- RLS: каждый видит только свои данные ----------
 alter table public.profiles enable row level security;

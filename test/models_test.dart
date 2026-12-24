@@ -12,6 +12,7 @@ void main() {
     'color': 'grey',
     'image_path': null,
     'created_at': '2026-12-24T10:00:00Z',
+    'started_at': null,
     'done_at': null,
     'archived_at': null,
     'position': 0,
@@ -50,6 +51,27 @@ void main() {
       });
       final moved = card.copyWith(status: CardStatus.doing, clearDoneAt: true);
       expect(moved.doneAt, null);
+    });
+
+    test('copyWith: попадание в «В процессе» ставит startedAt', () {
+      final card = TaskCard.fromMap(baseMap);
+      final doing = card.copyWith(
+        status: CardStatus.doing,
+        startedAt: DateTime.utc(2026, 12, 25),
+      );
+      expect(doing.status, CardStatus.doing);
+      expect(doing.startedAt, DateTime.utc(2026, 12, 25));
+    });
+
+    test('copyWith: clearStartedAt снимает отметку', () {
+      final card = TaskCard.fromMap({
+        ...baseMap,
+        'status': 'doing',
+        'started_at': '2026-12-25T10:00:00Z',
+      });
+      final moved =
+          card.copyWith(status: CardStatus.todo, clearStartedAt: true);
+      expect(moved.startedAt, null);
     });
 
     test('архивация ставит archivedAt и isArchived', () {

@@ -25,6 +25,7 @@ class TaskCard {
     required this.color,
     required this.imagePath,
     required this.createdAt,
+    required this.startedAt,
     required this.doneAt,
     required this.archivedAt,
     required this.position,
@@ -44,6 +45,7 @@ class TaskCard {
   final String? imagePath;
 
   final DateTime createdAt;
+  final DateTime? startedAt;
   final DateTime? doneAt;
   final DateTime? archivedAt;
   final double position;
@@ -60,6 +62,9 @@ class TaskCard {
         color: map['color'] as String? ?? 'grey',
         imagePath: map['image_path'] as String?,
         createdAt: DateTime.parse(map['created_at'] as String),
+        startedAt: map['started_at'] == null
+            ? null
+            : DateTime.parse(map['started_at'] as String),
         doneAt: map['done_at'] == null
             ? null
             : DateTime.parse(map['done_at'] as String),
@@ -77,6 +82,8 @@ class TaskCard {
     String? color,
     String? imagePath,
     bool clearImage = false,
+    DateTime? startedAt,
+    bool clearStartedAt = false,
     DateTime? doneAt,
     bool clearDoneAt = false,
     DateTime? archivedAt,
@@ -93,6 +100,8 @@ class TaskCard {
         color: color ?? this.color,
         imagePath: clearImage ? null : (imagePath ?? this.imagePath),
         createdAt: createdAt,
+        startedAt:
+            clearStartedAt ? null : (startedAt ?? this.startedAt),
         doneAt: clearDoneAt ? null : (doneAt ?? this.doneAt),
         archivedAt:
             clearArchivedAt ? null : (archivedAt ?? this.archivedAt),

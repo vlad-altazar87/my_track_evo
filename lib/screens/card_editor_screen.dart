@@ -156,6 +156,9 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
         if (card.status != _status) {
           card = card.copyWith(
             status: _status,
+            startedAt:
+                _status == CardStatus.doing ? DateTime.now().toUtc() : null,
+            clearStartedAt: _status != CardStatus.doing,
             doneAt: _status == CardStatus.done ? DateTime.now().toUtc() : null,
             clearDoneAt: _status != CardStatus.done,
           );

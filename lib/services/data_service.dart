@@ -67,6 +67,8 @@ class DataService {
           'color': color,
           'position': position,
           'created_at': now.toIso8601String(),
+          if (status == CardStatus.doing)
+            'started_at': now.toIso8601String(),
           if (status == CardStatus.done) 'done_at': now.toIso8601String(),
         })
         .select()
@@ -83,6 +85,7 @@ class DataService {
           'status': card.status.dbValue,
           'color': card.color,
           'image_path': card.imagePath,
+          'started_at': card.startedAt?.toIso8601String(),
           'done_at': card.doneAt?.toIso8601String(),
           'archived_at': card.archivedAt?.toIso8601String(),
           'position': card.position,
@@ -94,13 +97,16 @@ class DataService {
     return TaskCard.fromMap(row);
   }
 
-  /// Перемещение между столбцами: при попадании в «Готово» ставится done_at,
-  /// при уходе из «Готово» отметка снимается.
+  /// Перемещение между столбцами: при попадании в «В процессе» ставится
+  /// started_at, при попадании в «Готово» — done_at; при уходе из столбца
+  /// соответствующая отметка снимается.
   Future<TaskCard> moveCard(TaskCard card, CardStatus status, double position) {
     final now = DateTime.now().toUtc();
     return updateCard(card.copyWith(
       status: status,
       position: position,
+      startedAt: status == CardStatus.doing ? now : null,
+      clearStartedAt: status != CardStatus.doing,
       doneAt: status == CardStatus.done ? now : null,
       clearDoneAt: status != CardStatus.done,
     ));
