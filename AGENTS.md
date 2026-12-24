@@ -69,7 +69,8 @@
 ```
 lib/
   main.dart                 # вход, Supabase.initialize, провайдеры, auth-gate
-  config.dart               # SUPABASE_URL / SUPABASE_ANON_KEY / GITHUB_REPO (dart-define)
+  config.dart               # SUPABASE_URL / SUPABASE_ANON_KEY / GITHUB_REPO
+                            # (dart-define или defaultValue; валидация https-URL)
   models/                   # Section, TaskCard (+ CardStatus)
   services/
     auth_service.dart       # регистрация/вход/выход/удаление аккаунта
@@ -78,12 +79,13 @@ lib/
     clipboard_service.dart  # картинка из буфера обмена (pasteboard)
     update_service.dart     # GitHub Releases: проверка, скачивание, установка
   state/
-    app_state.dart          # разделы/карточки/архив, realtime, BoardView
+    app_state.dart          # разделы/карточки/архив, realtime, BoardView, mobileColumn
     theme_provider.dart     # выбранная тема (shared_preferences)
   theme/app_themes.dart     # 3 темы + 10 цветов карточек (AppCardColors)
   screens/                  # auth, home (drawer разделов), board (3 вида),
                             # card_editor (диалог), archive, search, settings, setup
   widgets/                  # CardImage, DateChips, CardColorPicker
+test/                       # модели, валидация конфига, мобильная доска
 supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, storage, RPC, realtime
 .github/workflows/release.yml  # сборка Windows + Android и публикация релиза
 .vscode/                    # launch.json / tasks.json для dev-запуска
@@ -109,6 +111,11 @@ supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, stora
 либо в `defaultValue` в `lib/config.dart` (реальные значения проекта уже заполнены):
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY` — Dashboard → Settings → API;
 - `GITHUB_REPO` — `owner/repo` для проверки обновлений.
+
+CI-сборки не передают `SUPABASE_URL`/`SUPABASE_ANON_KEY`: используются
+публичные `defaultValue` из `lib/config.dart` (неверное значение в секрете
+`SUPABASE_URL` сломало вход в релизах v1.1.0/v1.1.1). `AppConfig.isValidProjectUrl`
+требует абсолютный https-URL — при мусоре вместо адреса показывается SetupScreen.
 
 В Supabase Dashboard рекомендуется отключить «Confirm email»
 (Authentication → Providers → Email), чтобы вход работал сразу после регистрации.
@@ -147,6 +154,8 @@ flutter build apk --release
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD`,
 `ANDROID_KEY_ALIAS`. Без `key.properties` release собирается с debug-подписью
 (только для локальной отладки — такие APK несовместимы с релизными).
+Сборки до v1.1.1 подписаны debug-ключом: переход на релизную подпись
+потребовал одноразового удаления приложения (данные в облаке сохранились).
 
 ## Правила для агентов
 
