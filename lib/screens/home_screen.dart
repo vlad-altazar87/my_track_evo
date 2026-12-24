@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/section.dart';
 import '../models/task_card.dart';
 import '../state/app_state.dart';
+import 'archive_screen.dart';
 import 'board_screen.dart';
 import 'card_editor_screen.dart';
 import 'search_screen.dart';
@@ -18,6 +19,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String? _selectedSectionId;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -25,6 +27,34 @@ class _HomeScreenState extends State<HomeScreen> {
     final state = context.read<AppState>();
     if (state.sections.isEmpty && !state.loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) => state.load());
+    }
+    // Возврат из фона (особенно Android): сокет Realtime мог умереть —
+    // переподписываемся и дочитываем изменения без перезапуска приложения.
+    _lifecycle = AppLifecycleListener(
+      onResume: () => context.read<AppState>().syncNow(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  /// Переход к найденной карточке: открываем её раздел на доске
+  /// (на узком экране — нужный столбец) или архив раздела. Без автооткрытия.
+  void _openFromSearch(TaskCard card) {
+    final state = context.read<AppState>();
+    final section =
+        state.sections.where((s) => s.id == card.sectionId).firstOrNull;
+    if (section == null) return;
+    setState(() => _selectedSectionId = section.id);
+    if (card.isArchived) {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => ArchiveScreen(section: section)),
+      );
+    } else {
+      state.setMobileColumn(card.status);
     }
   }
 
@@ -132,7 +162,9 @@ class _HomeScreenState extends State<HomeScreen> {
             tooltip: 'Поиск по всем разделам',
             icon: const Icon(Icons.search),
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SearchScreen()),
+              MaterialPageRoute(
+                builder: (_) => SearchScreen(onOpenCard: _openFromSearch),
+              ),
             ),
           ),
           IconButton(
@@ -170,11 +202,20 @@ class _HomeScreenState extends State<HomeScreen> {
                               textAlign: TextAlign.center),
                         ),
                       )
-                    : ListView.builder(
+                    : ReorderableListView.builder(
+                        buildDefaultDragHandles: false,
                         itemCount: state.sections.length,
+                        onReorderItem: (oldIndex, newIndex) async {
+                          try {
+                            await state.reorderSections(oldIndex, newIndex);
+                          } catch (e) {
+                            _showError(e);
+                          }
+                        },
                         itemBuilder: (context, i) {
                           final section = state.sections[i];
                           return ListTile(
+                            key: ValueKey(section.id),
                             selected: section.id == selected?.id,
                             leading: const Icon(Icons.folder_outlined),
                             title: Text(section.name,
@@ -183,21 +224,34 @@ class _HomeScreenState extends State<HomeScreen> {
                               setState(() => _selectedSectionId = section.id);
                               Navigator.pop(context);
                             },
-                            trailing: PopupMenuButton<String>(
-                              onSelected: (action) {
-                                Navigator.pop(context); // закрыть drawer
-                                if (action == 'rename') {
-                                  _renameSection(section);
-                                } else if (action == 'delete') {
-                                  _deleteSection(section);
-                                }
-                              },
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(
-                                    value: 'rename',
-                                    child: Text('Переименовать')),
-                                PopupMenuItem(
-                                    value: 'delete', child: Text('Удалить')),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                PopupMenuButton<String>(
+                                  onSelected: (action) {
+                                    Navigator.pop(context); // закрыть drawer
+                                    if (action == 'rename') {
+                                      _renameSection(section);
+                                    } else if (action == 'delete') {
+                                      _deleteSection(section);
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                        value: 'rename',
+                                        child: Text('Переименовать')),
+                                    PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text('Удалить')),
+                                  ],
+                                ),
+                                ReorderableDragStartListener(
+                                  index: i,
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(8),
+                                    child: Icon(Icons.drag_handle),
+                                  ),
+                                ),
                               ],
                             ),
                           );

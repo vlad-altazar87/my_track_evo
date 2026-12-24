@@ -9,6 +9,13 @@ extension CardStatusX on CardStatus {
         CardStatus.done => 'Готово',
       };
 
+  /// Текущее состояние карточки для видов «Список» и «Плитка».
+  String get stateLabel => switch (this) {
+        CardStatus.todo => 'Создана',
+        CardStatus.doing => 'В процессе',
+        CardStatus.done => 'Готово',
+      };
+
   static CardStatus fromDb(String value) =>
       CardStatus.values.firstWhere((s) => s.name == value,
           orElse: () => CardStatus.todo);

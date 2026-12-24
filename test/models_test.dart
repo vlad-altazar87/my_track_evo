@@ -96,5 +96,11 @@ void main() {
       expect(CardStatus.doing.title, 'В процессе');
       expect(CardStatus.done.title, 'Готово');
     });
+
+    test('подписи состояния карточки', () {
+      expect(CardStatus.todo.stateLabel, 'Создана');
+      expect(CardStatus.doing.stateLabel, 'В процессе');
+      expect(CardStatus.done.stateLabel, 'Готово');
+    });
   });
 }

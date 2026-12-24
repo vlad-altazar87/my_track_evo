@@ -6,10 +6,12 @@ import 'package:provider/provider.dart';
 
 import '../models/task_card.dart';
 import '../services/clipboard_service.dart';
+import '../services/storage_service.dart';
 import '../state/app_state.dart';
 import '../widgets/card_image.dart';
 import '../widgets/color_picker.dart';
 import '../widgets/date_chips.dart';
+import '../widgets/image_viewer.dart';
 
 /// Окно карточки: просмотр, создание и изменение.
 /// Открывается одним кликом по карточке.
@@ -94,6 +96,26 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
       _newImageExt = ext == 'jpeg' ? 'jpg' : ext;
       _imageRemoved = false;
     });
+  }
+
+  /// Открывает картинку в полноэкранном просмотре (Windows и Android).
+  Future<void> _openImageViewer() async {
+    var bytes = _newImage;
+    final path = widget.card?.imagePath;
+    if (bytes == null && path != null && !_imageRemoved) {
+      try {
+        bytes = await context.read<StorageService>().downloadImage(path);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Не удалось загрузить картинку: $e')),
+          );
+        }
+        return;
+      }
+    }
+    if (bytes == null || !mounted) return;
+    await ImageViewer.show(context, bytes: bytes, title: _title.text.trim());
   }
 
   Future<void> _pickFromClipboard() async {
@@ -278,9 +300,38 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
               child: SizedBox(
                 height: 180,
                 width: double.infinity,
-                child: _newImage != null
-                    ? Image.memory(_newImage!, fit: BoxFit.cover)
-                    : CardImage(card: card!, showTitle: false),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Картинка целиком; клик открывает большой просмотр.
+                    _newImage != null
+                        ? ColoredBox(
+                            color: scheme.surfaceContainerHighest,
+                            child:
+                                Image.memory(_newImage!, fit: BoxFit.contain),
+                          )
+                        : CardImage(
+                            card: card!,
+                            fit: BoxFit.contain,
+                            showTitle: false,
+                          ),
+                    Positioned.fill(
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: _busy ? null : _openImageViewer,
+                          child: const Align(
+                            alignment: Alignment.topRight,
+                            child: Padding(
+                              padding: EdgeInsets.all(6),
+                              child: Icon(Icons.zoom_in, size: 20),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           const SizedBox(height: 8),

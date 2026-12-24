@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -44,9 +46,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
         builder: (ctx) => AlertDialog(
           title: Text('Доступна версия ${info.version}'),
           content: SingleChildScrollView(
-            child: Text(info.notes.isEmpty
-                ? 'Скачать и установить обновление?'
-                : info.notes),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(info.notes.isEmpty
+                    ? 'Скачать и установить обновление?'
+                    : info.notes),
+                if (Platform.isWindows) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'При запуске обновления Windows может показать окно '
+                    'SmartScreen «Windows защитила ваш компьютер» — сборка '
+                    'не подписана сертификатом издателя. Нажмите '
+                    '«Подробнее» → «Выполнить в любом случае».',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ],
+              ],
+            ),
           ),
           actions: [
             TextButton(

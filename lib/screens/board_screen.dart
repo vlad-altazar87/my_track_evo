@@ -67,12 +67,18 @@ class BoardScreen extends StatelessWidget {
                     OutlinedButton.icon(
                       onPressed: openArchive,
                       icon: const Icon(Icons.archive_outlined, size: 18),
-                      label: const Text('Архив'),
+                      label: Text(
+                          'Архив (${state.archivedOf(section.id).length})'),
                     )
                   else
                     IconButton(
                       tooltip: 'Архив',
-                      icon: const Icon(Icons.archive_outlined),
+                      icon: Badge.count(
+                        count: state.archivedOf(section.id).length,
+                        isLabelVisible:
+                            state.archivedOf(section.id).isNotEmpty,
+                        child: const Icon(Icons.archive_outlined),
+                      ),
                       onPressed: openArchive,
                     ),
                 ],
@@ -316,10 +322,15 @@ class _KanbanColumn extends StatelessWidget {
                     : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                         itemCount: cards.length,
-                        itemBuilder: (context, i) => _DraggableCard(
-                            card: cards[i],
-                            child: _BoardCard(card: cards[i]),
-                          ),
+                        itemBuilder: (context, i) => _CardDropTarget(
+                          target: cards[i],
+                          status: status,
+                          index: i,
+                          child: _DraggableCard(
+                              card: cards[i],
+                              child: _BoardCard(card: cards[i]),
+                            ),
+                        ),
                       ),
               ),
             ],
@@ -381,7 +392,43 @@ class _DraggableCard extends StatelessWidget {
   }
 }
 
-/// Карточка в расширенном виде.
+/// Приём карточки на конкретную позицию столбца: перестановка внутри
+/// столбца и вставка между карточками при переносе из другого столбца.
+class _CardDropTarget extends StatelessWidget {
+  const _CardDropTarget({
+    required this.target,
+    required this.status,
+    required this.index,
+    required this.child,
+  });
+
+  final TaskCard target;
+  final CardStatus status;
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DragTarget<TaskCard>(
+      onWillAcceptWithDetails: (details) => details.data.id != target.id,
+      onAcceptWithDetails: (details) =>
+          context.read<AppState>().moveCardToIndex(details.data, status, index),
+      builder: (context, candidate, rejected) => Container(
+        foregroundDecoration: BoxDecoration(
+          border: Border.all(
+            color: candidate.isNotEmpty ? scheme.primary : Colors.transparent,
+            width: 2,
+          ),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Карточка в расширенном виде: текст слева, картинка целиком справа.
 class _BoardCard extends StatelessWidget {
   const _BoardCard({required this.card});
 
@@ -399,35 +446,57 @@ class _BoardCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (card.imagePath != null)
-              SizedBox(height: 110, child: CardImage(card: card)),
             Container(
               height: 4,
               color: AppCardColors.of(card.color),
             ),
             Padding(
               padding: const EdgeInsets.all(10),
-              child: Column(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    card.title.isEmpty ? 'Без названия' : card.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          card.title.isEmpty ? 'Без названия' : card.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        if (card.description.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            card.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        DateChips(card: card, compact: card.imagePath != null),
+                      ],
+                    ),
                   ),
-                  if (card.description.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      card.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant),
+                  if (card.imagePath != null) ...[
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 96,
+                      height: 96,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: CardImage(
+                          card: card,
+                          fit: BoxFit.contain,
+                          showTitle: false,
+                        ),
+                      ),
                     ),
                   ],
-                  const SizedBox(height: 8),
-                  DateChips(card: card, compact: card.imagePath != null),
                 ],
               ),
             ),
@@ -559,6 +628,15 @@ class _DropColumn extends StatelessWidget {
 
 // ---------- Только список ----------
 
+/// Подпись состояния карточки для вида «Только список».
+String _cardStateSubtitle(TaskCard card) => switch (card.status) {
+      CardStatus.todo => 'Создана ${formatDate(card.createdAt)}',
+      CardStatus.doing =>
+        'В процессе · ${formatDate(card.startedAt ?? card.createdAt)}',
+      CardStatus.done =>
+        'Готово · ${formatDate(card.doneAt ?? card.createdAt)}',
+    };
+
 Widget _listBody(
     BuildContext context, CardStatus status, List<TaskCard> cards) {
   final scheme = Theme.of(context).colorScheme;
@@ -567,33 +645,38 @@ Widget _listBody(
     itemCount: cards.length,
     itemBuilder: (context, i) {
       final card = cards[i];
-      return _DraggableCard(
-        card: card,
-        child: Card(
-          margin: const EdgeInsets.only(bottom: 4),
-          child: ListTile(
-            leading: card.imagePath != null
-                ? SizedBox(
-                    width: 40,
-                    height: 40,
-                    child:
-                        ClipOval(child: CardImage(card: card, showTitle: false)),
-                  )
-                : CircleAvatar(
-                    radius: 10,
-                    backgroundColor: AppCardColors.of(card.color),
-                  ),
-            title: Text(
-              card.title.isEmpty ? 'Без названия' : card.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+      return _CardDropTarget(
+        target: card,
+        status: status,
+        index: i,
+        child: _DraggableCard(
+          card: card,
+          child: Card(
+            margin: const EdgeInsets.only(bottom: 4),
+            child: ListTile(
+              leading: card.imagePath != null
+                  ? SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: ClipOval(
+                          child: CardImage(card: card, showTitle: false)),
+                    )
+                  : CircleAvatar(
+                      radius: 10,
+                      backgroundColor: AppCardColors.of(card.color),
+                    ),
+              title: Text(
+                card.title.isEmpty ? 'Без названия' : card.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                _cardStateSubtitle(card),
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+              onTap: () => CardEditorDialog.show(context,
+                  card: card, sectionId: card.sectionId),
             ),
-            subtitle: Text(
-              'Создана ${formatDate(card.createdAt)}',
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-            onTap: () => CardEditorDialog.show(context,
-                card: card, sectionId: card.sectionId),
           ),
         ),
       );
@@ -616,16 +699,22 @@ Widget _tilesBody(
     itemCount: cards.length,
     itemBuilder: (context, i) {
       final card = cards[i];
-      return _DraggableCard(
-        card: card,
-        feedbackWidth: 150,
-        child: _TileCard(card: card),
+      return _CardDropTarget(
+        target: card,
+        status: status,
+        index: i,
+        child: _DraggableCard(
+          card: card,
+          feedbackWidth: 150,
+          child: _TileCard(card: card),
+        ),
       );
     },
   );
 }
 
-/// Квадратная плитка: картинка (или цветная заглушка) и название поверх неё.
+/// Квадратная плитка: картинка целиком (или цветная заглушка),
+/// название поверх неё снизу и состояние карточки сверху.
 class _TileCard extends StatelessWidget {
   const _TileCard({required this.card});
 
@@ -644,7 +733,32 @@ class _TileCard extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              CardImage(card: card),
+              CardImage(card: card, fit: BoxFit.contain),
+              Positioned(
+                top: 4,
+                left: 4,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_statusIcon(card.status),
+                          size: 11, color: Colors.white),
+                      const SizedBox(width: 3),
+                      Text(
+                        card.status.stateLabel,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 10),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               Positioned(
                 left: 0,
                 right: 0,

@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class StorageService {
@@ -9,6 +11,11 @@ class StorageService {
   static const bucket = 'card-images';
 
   final Map<String, Uint8List> _cache = {};
+  final Map<String, Future<Uint8List>> _pending = {};
+  Directory? _cacheDir;
+
+  /// Байты картинки, если они уже в памяти (для мгновенного рендера).
+  Uint8List? cachedBytes(String path) => _cache[path];
 
   /// Загружает картинку карточки. Путь: `<uid>/<cardId>.<ext>`.
   Future<String> uploadImage({
@@ -23,30 +30,88 @@ class StorageService {
           bytes,
           fileOptions: const FileOptions(upsert: true),
         );
-    _cache.remove(path);
+    // Только что загруженные байты уже известны — кэшируем без скачивания.
+    _cache[path] = bytes;
+    _writeDiskCache(path, bytes);
     return path;
   }
 
   Future<void> deleteImage(String path) async {
     await _client.storage.from(bucket).remove([path]);
-    _cache.remove(path);
+    invalidate(path);
   }
 
   Future<void> deleteImages(List<String> paths) async {
     if (paths.isEmpty) return;
     await _client.storage.from(bucket).remove(paths);
     for (final p in paths) {
-      _cache.remove(p);
+      invalidate(p);
     }
   }
 
-  Future<Uint8List> downloadImage(String path) async {
+  /// Скачивание с кэшем в памяти и на диске; параллельные запросы
+  /// одного пути объединяются в один сетевой вызов.
+  Future<Uint8List> downloadImage(String path) {
     final cached = _cache[path];
-    if (cached != null) return cached;
+    if (cached != null) return Future.value(cached);
+    return _pending.putIfAbsent(
+      path,
+      () => _load(path).whenComplete(() => _pending.remove(path)),
+    );
+  }
+
+  Future<Uint8List> _load(String path) async {
+    final file = await _cacheFile(path);
+    if (file != null) {
+      try {
+        if (await file.exists()) {
+          final bytes = await file.readAsBytes();
+          _cache[path] = bytes;
+          return bytes;
+        }
+      } catch (_) {
+        // Повреждённый кэш — скачаем заново.
+      }
+    }
     final bytes = await _client.storage.from(bucket).download(path);
     _cache[path] = bytes;
+    _writeDiskCache(path, bytes);
     return bytes;
   }
 
-  void invalidate(String path) => _cache.remove(path);
+  void invalidate(String path) {
+    _cache.remove(path);
+    _cacheFile(path).then((file) async {
+      try {
+        if (file != null && await file.exists()) await file.delete();
+      } catch (_) {
+        // Не удалось удалить файл кэша — не критично.
+      }
+    });
+  }
+
+  Future<File?> _cacheFile(String path) async {
+    try {
+      final dir = _cacheDir ??= await () async {
+        final base = await getApplicationSupportDirectory();
+        final dir = Directory('${base.path}/image_cache');
+        await dir.create(recursive: true);
+        return dir;
+      }();
+      final name = path.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      return File('${dir.path}/$name');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _writeDiskCache(String path, Uint8List bytes) {
+    _cacheFile(path).then((file) async {
+      try {
+        await file?.writeAsBytes(bytes);
+      } catch (_) {
+        // Кэш на диске — необязательный.
+      }
+    });
+  }
 }

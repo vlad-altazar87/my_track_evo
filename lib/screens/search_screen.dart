@@ -6,11 +6,15 @@ import 'package:provider/provider.dart';
 import '../models/task_card.dart';
 import '../state/app_state.dart';
 import '../widgets/card_image.dart';
-import 'card_editor_screen.dart';
 
-/// Поиск карточек по всем разделам.
+/// Поиск карточек по всем разделам, включая архивы.
+/// Клик по результату переходит к карточке на доске или в архиве
+/// (без автоматического открытия редактора).
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, required this.onOpenCard});
+
+  /// Переход к карточке: открывает её раздел (или архив раздела).
+  final void Function(TaskCard card) onOpenCard;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -65,7 +69,7 @@ class _SearchScreenState extends State<SearchScreen> {
           controller: _controller,
           autofocus: true,
           decoration: const InputDecoration(
-            hintText: 'Поиск по всем разделам…',
+            hintText: 'Поиск по всем разделам и архивам…',
             border: InputBorder.none,
             filled: false,
           ),
@@ -121,12 +125,15 @@ class _SearchScreenState extends State<SearchScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 subtitle: Text(
-                                  '${sectionName ?? 'Раздел'} · ${card.status.title}',
+                                  '${sectionName ?? 'Раздел'} · '
+                                  '${card.isArchived ? 'В архиве' : card.status.stateLabel}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                onTap: () => CardEditorDialog.show(context,
-                                    card: card, sectionId: card.sectionId),
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  widget.onOpenCard(card);
+                                },
                               ),
                             );
                           },

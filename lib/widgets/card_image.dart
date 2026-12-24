@@ -8,6 +8,8 @@ import '../services/storage_service.dart';
 import '../theme/app_themes.dart';
 
 /// Картинка карточки из Supabase Storage либо цветная заглушка.
+/// Кэш в памяти отдаётся мгновенно (без спиннера при перестроении),
+/// декодирование ограничивается размером виджета — важно для Android.
 class CardImage extends StatelessWidget {
   const CardImage({
     super.key,
@@ -24,18 +26,13 @@ class CardImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final path = card.imagePath;
     if (path == null) return _placeholder(context);
+    final storage = context.read<StorageService>();
+    final cached = storage.cachedBytes(path);
+    if (cached != null) return _image(context, cached);
     return FutureBuilder<Uint8List>(
-      future: context.read<StorageService>().downloadImage(path),
+      future: storage.downloadImage(path),
       builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return Image.memory(
-            snapshot.data!,
-            fit: fit,
-            width: double.infinity,
-            height: double.infinity,
-            errorBuilder: (_, __, ___) => _placeholder(context),
-          );
-        }
+        if (snapshot.hasData) return _image(context, snapshot.data!);
         if (snapshot.hasError) return _placeholder(context);
         return Container(
           color: AppCardColors.of(card.color).withValues(alpha: 0.25),
@@ -49,6 +46,34 @@ class CardImage extends StatelessWidget {
         );
       },
     );
+  }
+
+  Widget _image(BuildContext context, Uint8List bytes) {
+    final image = LayoutBuilder(
+      builder: (context, constraints) {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final width = constraints.maxWidth;
+        final cacheWidth = width.isFinite && width > 0
+            ? (width * dpr).ceil()
+            : null;
+        return Image.memory(
+          bytes,
+          fit: fit,
+          width: double.infinity,
+          height: double.infinity,
+          cacheWidth: cacheWidth,
+          errorBuilder: (_, __, ___) => _placeholder(context),
+        );
+      },
+    );
+    if (fit == BoxFit.contain) {
+      // При BoxFit.contain остаются пустые поля — заливаем цветом карточки.
+      return ColoredBox(
+        color: AppCardColors.of(card.color).withValues(alpha: 0.12),
+        child: image,
+      );
+    }
+    return image;
   }
 
   Widget _placeholder(BuildContext context) {

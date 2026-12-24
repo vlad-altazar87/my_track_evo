@@ -37,6 +37,12 @@ class DataService {
   Future<void> deleteSection(String id) =>
       _client.from('sections').delete().eq('id', id);
 
+  /// Сохранение порядка разделов после перетаскивания.
+  Future<void> updateSectionPositions(Map<String, int> positions) async {
+    await Future.wait(positions.entries.map((e) =>
+        _client.from('sections').update({'position': e.value}).eq('id', e.key)));
+  }
+
   // ---------- Карточки ----------
 
   Future<List<TaskCard>> fetchCards({bool archived = false}) async {
@@ -97,21 +103,6 @@ class DataService {
     return TaskCard.fromMap(row);
   }
 
-  /// Перемещение между столбцами: при попадании в «В процессе» ставится
-  /// started_at, при попадании в «Готово» — done_at; при уходе из столбца
-  /// соответствующая отметка снимается.
-  Future<TaskCard> moveCard(TaskCard card, CardStatus status, double position) {
-    final now = DateTime.now().toUtc();
-    return updateCard(card.copyWith(
-      status: status,
-      position: position,
-      startedAt: status == CardStatus.doing ? now : null,
-      clearStartedAt: status != CardStatus.doing,
-      doneAt: status == CardStatus.done ? now : null,
-      clearDoneAt: status != CardStatus.done,
-    ));
-  }
-
   Future<TaskCard> archiveCard(TaskCard card) => updateCard(
       card.copyWith(archivedAt: DateTime.now().toUtc()));
 
@@ -121,7 +112,13 @@ class DataService {
   Future<void> deleteCard(String id) =>
       _client.from('cards').delete().eq('id', id);
 
-  // ---------- Поиск по всем разделам ----------
+  /// Сохранение порядка карточек в столбце после перетаскивания.
+  Future<void> updateCardPositions(Map<String, double> positions) async {
+    await Future.wait(positions.entries.map((e) =>
+        _client.from('cards').update({'position': e.value}).eq('id', e.key)));
+  }
+
+  // ---------- Поиск по всем разделам, включая архивы ----------
 
   Future<List<TaskCard>> searchCards(String query) async {
     final pattern = '%${query.replaceAll('%', '\\%')}%';
@@ -129,7 +126,6 @@ class DataService {
         .from('cards')
         .select()
         .eq('user_id', _uid)
-        .filter('archived_at', 'is', null)
         .or('title.ilike.$pattern,description.ilike.$pattern')
         .order('created_at', ascending: false)
         .limit(100);
