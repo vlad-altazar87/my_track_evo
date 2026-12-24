@@ -32,6 +32,14 @@ class StorageService {
     _cache.remove(path);
   }
 
+  Future<void> deleteImages(List<String> paths) async {
+    if (paths.isEmpty) return;
+    await _client.storage.from(bucket).remove(paths);
+    for (final p in paths) {
+      _cache.remove(p);
+    }
+  }
+
   Future<Uint8List> downloadImage(String path) async {
     final cached = _cache[path];
     if (cached != null) return cached;

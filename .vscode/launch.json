@@ -10,7 +10,7 @@
       "args": [
         "--dart-define=SUPABASE_URL=https://uewystgvlbwarqpswcwx.supabase.co",
         "--dart-define=SUPABASE_ANON_KEY=sb_publishable_vOdXaFJiFZU22Hst2sucew_ukaXL66b",
-        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+        "--dart-define=GITHUB_REPO=vlad-altazar87/my_track_evo"
       ]
     },
     {
@@ -21,7 +21,7 @@
       "args": [
         "--dart-define=SUPABASE_URL=https://uewystgvlbwarqpswcwx.supabase.co",
         "--dart-define=SUPABASE_ANON_KEY=sb_publishable_vOdXaFJiFZU22Hst2sucew_ukaXL66b",
-        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+        "--dart-define=GITHUB_REPO=vlad-altazar87/my_track_evo"
       ]
     },
     {
@@ -34,7 +34,7 @@
       "args": [
         "--dart-define=SUPABASE_URL=https://uewystgvlbwarqpswcwx.supabase.co",
         "--dart-define=SUPABASE_ANON_KEY=sb_publishable_vOdXaFJiFZU22Hst2sucew_ukaXL66b",
-        "--dart-define=GITHUB_REPO=owner/my-track-evo"
+        "--dart-define=GITHUB_REPO=vlad-altazar87/my_track_evo"
       ]
     }
   ]

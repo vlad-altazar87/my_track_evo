@@ -126,6 +126,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final auth = context.read<AuthService>();
     final state = context.read<AppState>();
     try {
+      final imagePaths = [
+        ...state.cards,
+        ...state.archivedCards,
+      ].map((c) => c.imagePath).whereType<String>().toList();
+      await state.storage.deleteImages(imagePaths);
       state.reset();
       await auth.deleteAccount();
       if (mounted) Navigator.of(context).pop();

@@ -21,7 +21,7 @@ class AppConfig {
   /// Репозиторий GitHub для проверки обновлений (формат "owner/repo").
   static const githubRepo = String.fromEnvironment(
     'GITHUB_REPO',
-    defaultValue: '',
+    defaultValue: 'vlad-altazar87/my_track_evo',
   );
 
   static bool get isSupabaseConfigured =>

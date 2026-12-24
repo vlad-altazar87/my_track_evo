@@ -89,10 +89,12 @@ create policy "card_images_own" on storage.objects
   );
 
 -- ---------- Удаление профиля (кнопка в настройках) ----------
+-- Картинки клиент удаляет через Storage API ДО вызова этой функции:
+-- Supabase запрещает прямой SQL-delete из storage.objects.
 create or replace function public.delete_account()
 returns void
 language plpgsql
-security definer set search_path = public, storage
+security definer set search_path = public
 as $$
 declare
   uid uuid := auth.uid();
@@ -100,7 +102,6 @@ begin
   if uid is null then
     raise exception 'Not authenticated';
   end if;
-  delete from storage.objects where bucket_id = 'card-images' and owner = uid;
   delete from auth.users where id = uid; -- каскадно удалит профиль, разделы, карточки
 end;
 $$;
