@@ -36,6 +36,8 @@ class TaskCard {
     required this.doneAt,
     required this.archivedAt,
     required this.position,
+    this.scheduleStart,
+    this.scheduleEnd,
   });
 
   final String id;
@@ -57,7 +59,12 @@ class TaskCard {
   final DateTime? archivedAt;
   final double position;
 
+  /// Распорядок дня: минуты от полуночи (0..1440), null — не в распорядке.
+  final int? scheduleStart;
+  final int? scheduleEnd;
+
   bool get isArchived => archivedAt != null;
+  bool get inSchedule => scheduleStart != null && scheduleEnd != null;
 
   factory TaskCard.fromMap(Map<String, dynamic> map) => TaskCard(
         id: map['id'] as String,
@@ -79,7 +86,27 @@ class TaskCard {
             ? null
             : DateTime.parse(map['archived_at'] as String),
         position: (map['position'] as num?)?.toDouble() ?? 0,
+        scheduleStart: (map['schedule_start'] as num?)?.toInt(),
+        scheduleEnd: (map['schedule_end'] as num?)?.toInt(),
       );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'section_id': sectionId,
+        'user_id': userId,
+        'title': title,
+        'description': description,
+        'status': status.dbValue,
+        'color': color,
+        'image_path': imagePath,
+        'position': position,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'started_at': startedAt?.toUtc().toIso8601String(),
+        'done_at': doneAt?.toUtc().toIso8601String(),
+        'archived_at': archivedAt?.toUtc().toIso8601String(),
+        'schedule_start': scheduleStart,
+        'schedule_end': scheduleEnd,
+      };
 
   TaskCard copyWith({
     String? sectionId,
@@ -96,6 +123,10 @@ class TaskCard {
     DateTime? archivedAt,
     bool clearArchivedAt = false,
     double? position,
+    int? scheduleStart,
+    bool clearScheduleStart = false,
+    int? scheduleEnd,
+    bool clearScheduleEnd = false,
   }) =>
       TaskCard(
         id: id,
@@ -113,5 +144,9 @@ class TaskCard {
         archivedAt:
             clearArchivedAt ? null : (archivedAt ?? this.archivedAt),
         position: position ?? this.position,
+        scheduleStart:
+            clearScheduleStart ? null : (scheduleStart ?? this.scheduleStart),
+        scheduleEnd:
+            clearScheduleEnd ? null : (scheduleEnd ?? this.scheduleEnd),
       );
 }

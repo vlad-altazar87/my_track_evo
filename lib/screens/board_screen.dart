@@ -319,17 +319,25 @@ class _KanbanColumn extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       )
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                        itemCount: cards.length,
-                        itemBuilder: (context, i) => _CardDropTarget(
-                          target: cards[i],
-                          status: status,
-                          index: i,
-                          child: _DraggableCard(
+                    : _HighlightScroll(
+                        cards: cards,
+                        itemExtent: 150,
+                        builder: (controller) => ListView.builder(
+                          controller: controller,
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                          itemCount: cards.length,
+                          itemBuilder: (context, i) => _CardDropTarget(
+                            target: cards[i],
+                            status: status,
+                            index: i,
+                            child: _DraggableCard(
                               card: cards[i],
-                              child: _BoardCard(card: cards[i]),
+                              child: _SearchHighlight(
+                                cardId: cards[i].id,
+                                child: _BoardCard(card: cards[i]),
+                              ),
                             ),
+                          ),
                         ),
                       ),
               ),
@@ -640,7 +648,11 @@ String _cardStateSubtitle(TaskCard card) => switch (card.status) {
 Widget _listBody(
     BuildContext context, CardStatus status, List<TaskCard> cards) {
   final scheme = Theme.of(context).colorScheme;
-  return ListView.builder(
+  return _HighlightScroll(
+    cards: cards,
+    itemExtent: 76,
+    builder: (controller) => ListView.builder(
+    controller: controller,
     padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     itemCount: cards.length,
     itemBuilder: (context, i) {
@@ -651,7 +663,9 @@ Widget _listBody(
         index: i,
         child: _DraggableCard(
           card: card,
-          child: Card(
+          child: _SearchHighlight(
+            cardId: card.id,
+            child: Card(
             margin: const EdgeInsets.only(bottom: 4),
             child: ListTile(
               leading: card.imagePath != null
@@ -678,9 +692,11 @@ Widget _listBody(
                   card: card, sectionId: card.sectionId),
             ),
           ),
+          ),
         ),
       );
     },
+    ),
   );
 }
 
@@ -688,33 +704,42 @@ Widget _listBody(
 
 Widget _tilesBody(
     BuildContext context, CardStatus status, List<TaskCard> cards) {
-  return GridView.builder(
-    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-      maxCrossAxisExtent: 150,
-      mainAxisSpacing: 8,
-      crossAxisSpacing: 8,
-      childAspectRatio: 1,
+  return _HighlightScroll(
+    cards: cards,
+    itemExtent: 80,
+    builder: (controller) => GridView.builder(
+      controller: controller,
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 150,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 1,
+      ),
+      itemCount: cards.length,
+      itemBuilder: (context, i) {
+        final card = cards[i];
+        return _CardDropTarget(
+          target: card,
+          status: status,
+          index: i,
+          child: _DraggableCard(
+            card: card,
+            feedbackWidth: 150,
+            child: _SearchHighlight(
+              cardId: card.id,
+              radius: 12,
+              child: _TileCard(card: card),
+            ),
+          ),
+        );
+      },
     ),
-    itemCount: cards.length,
-    itemBuilder: (context, i) {
-      final card = cards[i];
-      return _CardDropTarget(
-        target: card,
-        status: status,
-        index: i,
-        child: _DraggableCard(
-          card: card,
-          feedbackWidth: 150,
-          child: _TileCard(card: card),
-        ),
-      );
-    },
   );
 }
 
-/// Квадратная плитка: картинка целиком (или цветная заглушка),
-/// название поверх неё снизу и состояние карточки сверху.
+/// Квадратная плитка: картинка целиком (или цветная заглушка)
+/// и только название поверх неё снизу.
 class _TileCard extends StatelessWidget {
   const _TileCard({required this.card});
 
@@ -733,32 +758,7 @@ class _TileCard extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              CardImage(card: card, fit: BoxFit.contain),
-              Positioned(
-                top: 4,
-                left: 4,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(_statusIcon(card.status),
-                          size: 11, color: Colors.white),
-                      const SizedBox(width: 3),
-                      Text(
-                        card.status.stateLabel,
-                        style: const TextStyle(
-                            color: Colors.white, fontSize: 10),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              CardImage(card: card, fit: BoxFit.contain, showTitle: false),
               Positioned(
                 left: 0,
                 right: 0,
@@ -782,6 +782,107 @@ class _TileCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+// ---------- Подсветка карточки после перехода из поиска ----------
+
+/// Прокручивает столбец к подсвеченной карточке (грубая оценка позиции,
+/// точную доводку делает Scrollable.ensureVisible в _SearchHighlight).
+class _HighlightScroll extends StatefulWidget {
+  const _HighlightScroll({
+    required this.cards,
+    required this.itemExtent,
+    required this.builder,
+  });
+
+  final List<TaskCard> cards;
+  final double itemExtent;
+  final Widget Function(ScrollController controller) builder;
+
+  @override
+  State<_HighlightScroll> createState() => _HighlightScrollState();
+}
+
+class _HighlightScrollState extends State<_HighlightScroll> {
+  final _controller = ScrollController();
+  String? _handled;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = context.select<AppState, String?>((s) => s.highlightedCardId);
+    if (id != null && id != _handled) {
+      final index = widget.cards.indexWhere((c) => c.id == id);
+      if (index >= 0) {
+        _handled = id;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_controller.hasClients) return;
+          final target = (index * widget.itemExtent)
+              .clamp(0.0, _controller.position.maxScrollExtent);
+          _controller.jumpTo(target);
+        });
+      }
+    }
+    return widget.builder(_controller);
+  }
+}
+
+/// Рамка-подсветка найденной карточки: появляется при переходе из поиска
+/// и гаснет, когда AppState снимает подсветку.
+class _SearchHighlight extends StatefulWidget {
+  const _SearchHighlight({
+    required this.cardId,
+    required this.child,
+    this.radius = 14,
+  });
+
+  final String cardId;
+  final Widget child;
+  final double radius;
+
+  @override
+  State<_SearchHighlight> createState() => _SearchHighlightState();
+}
+
+class _SearchHighlightState extends State<_SearchHighlight> {
+  bool _wasActive = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = context.select<AppState, bool>(
+        (s) => s.highlightedCardId == widget.cardId);
+    if (active && !_wasActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Scrollable.ensureVisible(
+          context,
+          duration: const Duration(milliseconds: 250),
+          alignment: 0.3,
+        );
+      });
+    }
+    _wasActive = active;
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      decoration: BoxDecoration(
+        color: active
+            ? scheme.primaryContainer.withValues(alpha: 0.35)
+            : Colors.transparent,
+        border: Border.all(
+          color: active ? scheme.primary : Colors.transparent,
+          width: 2,
+        ),
+        borderRadius: BorderRadius.circular(widget.radius),
+      ),
+      child: widget.child,
     );
   }
 }

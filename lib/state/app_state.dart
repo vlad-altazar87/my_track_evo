@@ -1,21 +1,33 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../config.dart';
 import '../models/section.dart';
 import '../models/task_card.dart';
 import '../services/data_service.dart';
+import '../services/local_cache_service.dart';
 import '../services/storage_service.dart';
 
 enum BoardView { list, extended, tiles }
 
 /// Центральное состояние: разделы, карточки, архив, синхронизация.
+///
+/// Данные сначала показываются из локального кэша (без спиннера),
+/// затем дочитываются из Supabase. Изменения без сети применяются
+/// локально и помечаются «грязными»; при появлении связи они
+/// отправляются в базу (upsert), удаления — tombstone-очередью.
 class AppState extends ChangeNotifier {
-  AppState(this._data, this.storage);
+  AppState(this._data, this.storage, {LocalCacheService? cache})
+      : _cache = cache ?? LocalCacheService();
 
   final DataService _data;
   final StorageService storage;
+  final LocalCacheService _cache;
 
   List<Section> sections = [];
   List<TaskCard> cards = [];
@@ -24,13 +36,31 @@ class AppState extends ChangeNotifier {
   String? error;
   BoardView view = BoardView.extended;
 
+  /// Есть ли связь с базой (для индикатора Online).
+  bool online = true;
+
+  /// Карточка, подсвеченная после перехода из поиска.
+  String? highlightedCardId;
+
   /// Столбец, который показан на узком экране (по одному столбцу).
   CardStatus mobileColumn = CardStatus.todo;
 
   RealtimeChannel? _channel;
   Timer? _refreshDebounce;
   Timer? _realtimeRetry;
+  Timer? _pingTimer;
+  Timer? _highlightTimer;
   bool _disposed = false;
+  bool _syncing = false;
+  CacheSnapshot _snapshot = CacheSnapshot();
+
+  String? get _uid {
+    try {
+      return Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return null;
+    }
+  }
 
   List<TaskCard> cardsOf(String sectionId, {CardStatus? status}) => cards
       .where((c) =>
@@ -40,6 +70,11 @@ class AppState extends ChangeNotifier {
 
   List<TaskCard> archivedOf(String sectionId) =>
       archivedCards.where((c) => c.sectionId == sectionId).toList();
+
+  /// Все карточки распорядка дня (кроме архивных), по всем разделам.
+  List<TaskCard> get scheduledCards =>
+      cards.where((c) => c.inSchedule).toList()
+        ..sort((a, b) => a.scheduleStart!.compareTo(b.scheduleStart!));
 
   void setView(BoardView view) {
     this.view = view;
@@ -51,34 +86,53 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Подсветка карточки после перехода из поиска (гаснет через 4 секунды).
+  void highlightCard(String id) {
+    highlightedCardId = id;
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 4), () {
+      if (_disposed) return;
+      highlightedCardId = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
   Future<void> load() async {
-    loading = true;
+    final uid = _uid;
+    if (uid != null && sections.isEmpty) {
+      final snap = await _cache.load(uid);
+      if (snap != null && !_disposed) {
+        _snapshot = snap;
+        sections = snap.sections;
+        cards = snap.cards;
+        archivedCards = snap.archived;
+        notifyListeners();
+      }
+    }
+    loading = sections.isEmpty;
     error = null;
     notifyListeners();
-    try {
-      final results = await Future.wait([
-        _data.fetchSections(),
-        _data.fetchCards(),
-        _data.fetchCards(archived: true),
-      ]);
-      sections = results[0] as List<Section>;
-      cards = results[1] as List<TaskCard>;
-      archivedCards = results[2] as List<TaskCard>;
-      _subscribeRealtime();
-    } catch (e) {
-      error = e.toString();
-    } finally {
-      loading = false;
-      notifyListeners();
+    _startPing();
+    await syncNow();
+    if (!online && sections.isEmpty) {
+      error = 'Нет соединения с базой данных';
     }
+    loading = false;
+    notifyListeners();
   }
 
   void reset() {
     _channel?.unsubscribe();
     _channel = null;
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _highlightTimer?.cancel();
+    highlightedCardId = null;
     sections = [];
     cards = [];
     archivedCards = [];
+    _snapshot = CacheSnapshot();
     error = null;
     notifyListeners();
   }
@@ -121,6 +175,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Перечитывает данные без индикатора загрузки.
+  /// Несинхронизированные локальные изменения сохраняются поверх серверных.
   Future<void> refresh() async {
     try {
       final results = await Future.wait([
@@ -128,46 +183,230 @@ class AppState extends ChangeNotifier {
         _data.fetchCards(),
         _data.fetchCards(archived: true),
       ]);
-      sections = results[0] as List<Section>;
-      cards = results[1] as List<TaskCard>;
-      archivedCards = results[2] as List<TaskCard>;
+      sections = _mergeSections(results[0] as List<Section>);
+      cards = _mergeCards(results[1] as List<TaskCard>, cards);
+      archivedCards =
+          _mergeCards(results[2] as List<TaskCard>, archivedCards)
+            ..sort((a, b) => (b.archivedAt ?? DateTime(0))
+                .compareTo(a.archivedAt ?? DateTime(0)));
+      _setOnline(true);
+      _persist();
       notifyListeners();
     } catch (_) {
-      // Тихо игнорируем: следующий запрос восстановит состояние.
+      _setOnline(false);
     }
   }
 
-  /// Вызывается при возвращении приложения из фона: на Android сокет
-  /// Realtime за время сна умирает — переподписываемся и дочитываем данные.
+  List<Section> _mergeSections(List<Section> fetched) {
+    final local = {for (final s in sections) s.id: s};
+    final result = fetched
+        .where((s) => !_snapshot.deletedSections.contains(s.id))
+        .map((s) =>
+            _snapshot.dirtySections.contains(s.id) ? (local[s.id] ?? s) : s)
+        .toList();
+    for (final id in _snapshot.dirtySections) {
+      if (local.containsKey(id) && !result.any((s) => s.id == id)) {
+        result.add(local[id]!);
+      }
+    }
+    result.sort((a, b) => a.position.compareTo(b.position));
+    return result;
+  }
+
+  List<TaskCard> _mergeCards(List<TaskCard> fetched, List<TaskCard> current) {
+    final local = {
+      for (final c in [...cards, ...archivedCards]) c.id: c,
+    };
+    final result = fetched
+        .where((c) => !_snapshot.deletedCards.contains(c.id))
+        .map((c) =>
+            _snapshot.dirtyCards.contains(c.id) ? (local[c.id] ?? c) : c)
+        .toList();
+    for (final id in _snapshot.dirtyCards) {
+      final c = local[id];
+      if (c != null &&
+          c.isArchived == (current == archivedCards) &&
+          !result.any((o) => o.id == id)) {
+        result.add(c);
+      }
+    }
+    result.sort((a, b) => a.position.compareTo(b.position));
+    return result;
+  }
+
+  /// Вызывается при возвращении приложения из фона и при появлении сети:
+  /// переподписка Realtime, досылка офлайн-изменений, дочитывание данных.
   Future<void> syncNow() async {
-    _subscribeRealtime();
-    await refresh();
+    if (_syncing || _disposed) return;
+    _syncing = true;
+    try {
+      _subscribeRealtime();
+      await _flushPending();
+      await refresh();
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  // ---------- Связь с базой ----------
+
+  void _startPing() {
+    _pingTimer?.cancel();
+    _pingTimer = Timer.periodic(const Duration(seconds: 15), (_) => _ping());
+    _ping();
+  }
+
+  Future<void> _ping() async {
+    if (_disposed) return;
+    final ok = await _connectionOk();
+    if (_disposed) return;
+    final wasOnline = online;
+    _setOnline(ok);
+    if (ok && (!wasOnline || _snapshot.hasPending)) {
+      await syncNow();
+    }
+  }
+
+  Future<bool> _connectionOk() async {
+    try {
+      final res = await http.get(
+        Uri.parse('${AppConfig.supabaseUrl}/auth/v1/health'),
+        headers: {'apikey': AppConfig.supabaseAnonKey},
+      ).timeout(const Duration(seconds: 8));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _setOnline(bool value) {
+    if (online == value) return;
+    online = value;
+    notifyListeners();
+  }
+
+  bool _isNetworkError(Object e) {
+    if (e is SocketException ||
+        e is TimeoutException ||
+        e is http.ClientException) {
+      return true;
+    }
+    final msg = e.toString().toLowerCase();
+    return msg.contains('failed host lookup') ||
+        msg.contains('connection') ||
+        msg.contains('network') ||
+        msg.contains('socket') ||
+        msg.contains('timed out') ||
+        msg.contains('clientexception');
+  }
+
+  /// Досылка офлайн-изменений: картинки, затем разделы (FK), карточки,
+  /// потом удаления. При ошибке остаётся в очереди до следующей попытки.
+  Future<void> _flushPending() async {
+    if (!_snapshot.hasPending) return;
+    try {
+      for (final e in _snapshot.pendingImages.entries.toList()) {
+        final bytes = await _cache.readPendingImage(e.value);
+        if (bytes != null) {
+          await storage.uploadImageToPath(e.key, bytes);
+        }
+        await _cache.removePendingImage(e.value);
+        _snapshot.pendingImages.remove(e.key);
+      }
+      for (final s in sections
+          .where((s) => _snapshot.dirtySections.contains(s.id))
+          .toList()) {
+        await _data.upsertSection(s);
+        _snapshot.dirtySections.remove(s.id);
+      }
+      for (final c in [...cards, ...archivedCards]
+          .where((c) => _snapshot.dirtyCards.contains(c.id))
+          .toList()) {
+        await _data.upsertCard(c);
+        _snapshot.dirtyCards.remove(c.id);
+      }
+      for (final id in _snapshot.deletedCards.toList()) {
+        await _data.deleteCard(id);
+        _snapshot.deletedCards.remove(id);
+      }
+      for (final id in _snapshot.deletedSections.toList()) {
+        await _data.deleteSection(id);
+        _snapshot.deletedSections.remove(id);
+      }
+      _setOnline(true);
+      _persist();
+    } catch (_) {
+      _setOnline(false);
+    }
+  }
+
+  void _persist() {
+    final uid = _uid;
+    if (uid == null) return;
+    _snapshot.sections = sections;
+    _snapshot.cards = cards;
+    _snapshot.archived = archivedCards;
+    _cache.save(uid, _snapshot);
   }
 
   void _replaceCard(TaskCard card) {
-    final i = cards.indexWhere((c) => c.id == card.id);
-    if (i >= 0) {
-      cards[i] = card;
+    cards.removeWhere((c) => c.id == card.id);
+    archivedCards.removeWhere((c) => c.id == card.id);
+    if (card.isArchived) {
+      archivedCards.insert(0, card);
     } else {
       cards.add(card);
     }
-    archivedCards.removeWhere((c) => c.id == card.id);
     notifyListeners();
+  }
+
+  /// Картинка, добавленная без сети: кэш + очередь загрузки в Storage.
+  Future<void> _queueImage(String path, Uint8List bytes) async {
+    storage.storeInCache(path, bytes);
+    final uid = _uid;
+    if (uid != null) {
+      final file = await _cache.savePendingImage(uid, path, bytes);
+      if (file != null) _snapshot.pendingImages[path] = file;
+    }
   }
 
   // ---------- Разделы ----------
 
   Future<void> createSection(String name) async {
-    final section = await _data.createSection(name, sections.length);
+    Section section;
+    try {
+      section = await _data.createSection(name, sections.length);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      section = Section(
+        id: _newUuid(),
+        userId: _uid ?? '',
+        name: name,
+        position: sections.length,
+        createdAt: DateTime.now().toUtc(),
+      );
+      _snapshot.dirtySections.add(section.id);
+    }
     sections.add(section);
     notifyListeners();
+    _persist();
   }
 
   Future<void> renameSection(String id, String name) async {
-    await _data.renameSection(id, name);
+    try {
+      await _data.renameSection(id, name);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtySections.add(id);
+    }
     final i = sections.indexWhere((s) => s.id == id);
     if (i >= 0) sections[i] = sections[i].copyWith(name: name);
     notifyListeners();
+    _persist();
   }
 
   /// Перемещение раздела в списке (drag-and-drop в drawer).
@@ -180,21 +419,44 @@ class AppState extends ChangeNotifier {
     final updated = [
       for (var i = 0; i < list.length; i++) list[i].copyWith(position: i),
     ];
-    await _data.updateSectionPositions({
+    final changed = {
       for (final s in updated)
         if (s.position != sections.firstWhere((o) => o.id == s.id).position)
           s.id: s.position,
-    });
+    };
+    try {
+      await _data.updateSectionPositions(changed);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtySections.addAll(changed.keys);
+    }
     sections = updated;
     notifyListeners();
+    _persist();
   }
 
   Future<void> deleteSection(String id) async {
-    await _data.deleteSection(id);
+    try {
+      await _data.deleteSection(id);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.deletedSections.add(id);
+      _snapshot.dirtySections.remove(id);
+      for (final c in [...cards, ...archivedCards]
+          .where((c) => c.sectionId == id)) {
+        _snapshot.deletedCards.add(c.id);
+        _snapshot.dirtyCards.remove(c.id);
+      }
+    }
     sections.removeWhere((s) => s.id == id);
     cards.removeWhere((c) => c.sectionId == id);
     archivedCards.removeWhere((c) => c.sectionId == id);
     notifyListeners();
+    _persist();
   }
 
   // ---------- Карточки ----------
@@ -207,25 +469,65 @@ class AppState extends ChangeNotifier {
     required String color,
     Uint8List? imageBytes,
     String imageExtension = 'png',
+    int? scheduleStart,
+    int? scheduleEnd,
   }) async {
     final position = cardsOf(sectionId, status: status).length.toDouble();
-    var card = await _data.createCard(
-      sectionId: sectionId,
-      title: title,
-      description: description,
-      status: status,
-      color: color,
-      position: position,
-    );
-    if (imageBytes != null) {
-      final path = await storage.uploadImage(
-        cardId: card.id,
-        bytes: imageBytes,
-        extension: imageExtension,
+    TaskCard card;
+    try {
+      card = await _data.createCard(
+        sectionId: sectionId,
+        title: title,
+        description: description,
+        status: status,
+        color: color,
+        position: position,
+        scheduleStart: scheduleStart,
+        scheduleEnd: scheduleEnd,
       );
-      card = await _data.updateCard(card.copyWith(imagePath: path));
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      final now = DateTime.now().toUtc();
+      card = TaskCard(
+        id: _newUuid(),
+        sectionId: sectionId,
+        userId: _uid ?? '',
+        title: title,
+        description: description,
+        status: status,
+        color: color,
+        imagePath: null,
+        createdAt: now,
+        startedAt: status == CardStatus.doing ? now : null,
+        doneAt: status == CardStatus.done ? now : null,
+        archivedAt: null,
+        position: position,
+        scheduleStart: scheduleStart,
+        scheduleEnd: scheduleEnd,
+      );
+      _snapshot.dirtyCards.add(card.id);
+    }
+    if (imageBytes != null) {
+      final path = '${_uid ?? card.userId}/${card.id}.$imageExtension';
+      try {
+        await storage.uploadImageToPath(path, imageBytes);
+        card = card.copyWith(imagePath: path);
+        if (!_snapshot.dirtyCards.contains(card.id)) {
+          card = await _data.updateCard(card);
+        }
+        _setOnline(true);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+        await _queueImage(path, imageBytes);
+        card = card.copyWith(imagePath: path);
+        _snapshot.dirtyCards.add(card.id);
+      }
     }
     _replaceCard(card);
+    _persist();
     return card;
   }
 
@@ -237,20 +539,38 @@ class AppState extends ChangeNotifier {
   }) async {
     var updated = card;
     if (removeImage && card.imagePath != null) {
-      await storage.deleteImage(card.imagePath!);
+      try {
+        await storage.deleteImage(card.imagePath!);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+      }
       updated = updated.copyWith(clearImage: true);
     }
     if (imageBytes != null) {
-      final path = await storage.uploadImage(
-        cardId: card.id,
-        bytes: imageBytes,
-        extension: imageExtension,
-      );
-      storage.invalidate(path);
-      updated = updated.copyWith(imagePath: path);
+      final path = '${_uid ?? card.userId}/${card.id}.$imageExtension';
+      try {
+        await storage.uploadImageToPath(path, imageBytes);
+        updated = updated.copyWith(imagePath: path);
+        _setOnline(true);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+        await _queueImage(path, imageBytes);
+        updated = updated.copyWith(imagePath: path);
+        _snapshot.dirtyCards.add(card.id);
+      }
     }
-    updated = await _data.updateCard(updated);
+    try {
+      updated = await _data.updateCard(updated);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtyCards.add(updated.id);
+    }
     _replaceCard(updated);
+    _persist();
   }
 
   Future<void> moveCard(TaskCard card, CardStatus status) async {
@@ -290,9 +610,17 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    final updated = await _data.updateCard(moved);
-    await _data.updateCardPositions(renumbered);
-    target[i] = updated;
+    try {
+      final updated = await _data.updateCard(moved);
+      await _data.updateCardPositions(renumbered);
+      target[i] = updated;
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtyCards.add(moved.id);
+      _snapshot.dirtyCards.addAll(renumbered.keys);
+    }
     for (final c in target) {
       final k = cards.indexWhere((o) => o.id == c.id);
       if (k >= 0) {
@@ -302,20 +630,39 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
+    _persist();
   }
 
   Future<void> archiveCard(TaskCard card) async {
-    final updated = await _data.archiveCard(card);
+    final updated = card.copyWith(archivedAt: DateTime.now().toUtc());
+    try {
+      await _data.updateCard(updated);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtyCards.add(card.id);
+    }
     cards.removeWhere((c) => c.id == card.id);
     archivedCards.removeWhere((c) => c.id == card.id);
     archivedCards.insert(0, updated);
     notifyListeners();
+    _persist();
   }
 
   Future<void> restoreCard(TaskCard card) async {
-    final updated = await _data.restoreCard(card);
+    final updated = card.copyWith(clearArchivedAt: true);
+    try {
+      await _data.updateCard(updated);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.dirtyCards.add(card.id);
+    }
     archivedCards.removeWhere((c) => c.id == card.id);
     _replaceCard(updated);
+    _persist();
   }
 
   Future<void> deleteCard(TaskCard card) async {
@@ -326,19 +673,67 @@ class AppState extends ChangeNotifier {
         // Картинка могла быть уже удалена — не блокируем удаление карточки.
       }
     }
-    await _data.deleteCard(card.id);
+    try {
+      await _data.deleteCard(card.id);
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      _snapshot.deletedCards.add(card.id);
+      _snapshot.dirtyCards.remove(card.id);
+    }
     cards.removeWhere((c) => c.id == card.id);
     archivedCards.removeWhere((c) => c.id == card.id);
     notifyListeners();
+    _persist();
   }
 
-  Future<List<TaskCard>> search(String query) => _data.searchCards(query);
+  /// Распорядок дня: начало/конец в минутах от полуночи, null — убрать.
+  Future<void> setCardSchedule(TaskCard card, int? start, int? end) =>
+      saveCard(card.copyWith(
+        scheduleStart: start,
+        scheduleEnd: end,
+        clearScheduleStart: start == null,
+        clearScheduleEnd: end == null,
+      ));
+
+  Future<List<TaskCard>> search(String query) async {
+    try {
+      final results = await _data.searchCards(query);
+      _setOnline(true);
+      return results;
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _setOnline(false);
+      final q = query.toLowerCase();
+      return ([...cards, ...archivedCards]
+              .where((c) =>
+                  c.title.toLowerCase().contains(q) ||
+                  c.description.toLowerCase().contains(q))
+              .toList()
+            ..sort((a, b) => b.createdAt.compareTo(a.createdAt)))
+          .take(100)
+          .toList();
+    }
+  }
+
+  static String _newUuid() {
+    final r = Random.secure();
+    final b = List<int>.generate(16, (_) => r.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    String h(int i) => b[i].toRadixString(16).padLeft(2, '0');
+    return '${h(0)}${h(1)}${h(2)}${h(3)}-${h(4)}${h(5)}-${h(6)}${h(7)}'
+        '-${h(8)}${h(9)}-${h(10)}${h(11)}${h(12)}${h(13)}${h(14)}${h(15)}';
+  }
 
   @override
   void dispose() {
     _disposed = true;
     _refreshDebounce?.cancel();
     _realtimeRetry?.cancel();
+    _pingTimer?.cancel();
+    _highlightTimer?.cancel();
     _channel?.unsubscribe();
     super.dispose();
   }

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -57,6 +58,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
   String _newImageExt = 'png';
   bool _imageRemoved = false;
   bool _busy = false;
+  late bool _inSchedule = widget.card?.inSchedule ?? false;
 
   bool get _isCreate => widget.card == null;
 
@@ -168,12 +170,22 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
           color: _color,
           imageBytes: _newImage,
           imageExtension: _newImageExt,
+          scheduleStart: _inSchedule ? 9 * 60 : null,
+          scheduleEnd: _inSchedule ? 10 * 60 : null,
         );
       } else {
         var card = widget.card!.copyWith(
           title: title,
           description: _description.text.trim(),
           color: _color,
+          scheduleStart: _inSchedule
+              ? (widget.card!.scheduleStart ?? 9 * 60)
+              : null,
+          scheduleEnd: _inSchedule
+              ? (widget.card!.scheduleEnd ?? 10 * 60)
+              : null,
+          clearScheduleStart: !_inSchedule,
+          clearScheduleEnd: !_inSchedule,
         );
         if (card.status != _status) {
           card = card.copyWith(
@@ -344,11 +356,13 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
                 icon: const Icon(Icons.folder_open, size: 18),
                 label: const Text('Из проводника'),
               ),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _pickFromClipboard,
-                icon: const Icon(Icons.content_paste, size: 18),
-                label: const Text('Из буфера обмена'),
-              ),
+              // Вставка из буфера обмена — только на Windows.
+              if (Platform.isWindows)
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _pickFromClipboard,
+                  icon: const Icon(Icons.content_paste, size: 18),
+                  label: const Text('Из буфера обмена'),
+                ),
               if (_hasImage)
                 OutlinedButton.icon(
                   onPressed: _busy
@@ -384,6 +398,20 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
               selected: {_status},
               onSelectionChanged: (s) => setState(() => _status = s.first),
             ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: _busy
+                ? null
+                : () => setState(() => _inSchedule = !_inSchedule),
+            icon: Icon(
+                _inSchedule
+                    ? Icons.event_busy_outlined
+                    : Icons.schedule,
+                size: 18),
+            label: Text(_inSchedule
+                ? 'Убрать из распорядка дня'
+                : 'В распорядок дня'),
           ),
           if (card != null) ...[
             const SizedBox(height: 16),

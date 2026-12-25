@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config.dart';
@@ -19,6 +22,11 @@ Future<void> main() async {
       url: AppConfig.supabaseUrl,
       publishableKey: AppConfig.supabaseAnonKey,
     );
+    // «Запомнить меня» снят — сессия не переживает перезапуск приложения.
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('remember_me') == false) {
+      await Supabase.instance.client.auth.signOut();
+    }
   }
   runApp(const MyTrackEvoApp());
 }
@@ -52,7 +60,66 @@ class MyTrackEvoApp extends StatelessWidget {
           title: 'My Track Evo',
           debugShowCheckedModeBanner: false,
           theme: themes.theme,
-          home: const _Root(),
+          home: const _SplashGate(),
+        ),
+      ),
+    );
+  }
+}
+
+/// Сплэш при запуске: логотип проекта на 2 секунды (Windows и Android).
+class _SplashGate extends StatefulWidget {
+  const _SplashGate();
+
+  @override
+  State<_SplashGate> createState() => _SplashGateState();
+}
+
+class _SplashGateState extends State<_SplashGate> {
+  bool _done = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _done = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_done) return const _Root();
+    return Scaffold(
+      backgroundColor: const Color(0xFFF1F1F1),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(32),
+              child: Image.asset(
+                'assets/logo.jpeg',
+                width: 220,
+                height: 220,
+                fit: BoxFit.cover,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'My Track Evo',
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: const Color(0xFF333333),
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ],
         ),
       ),
     );

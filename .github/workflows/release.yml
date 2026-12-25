@@ -23,13 +23,22 @@ jobs:
         run: >
           flutter build windows --release
           --dart-define=GITHUB_REPO=${{ github.repository }}
-      - name: Archive
+      - name: Archive portable
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath my_track_evo-windows-x64.zip
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build installer (setup + uninstall)
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=$version installer\setup.iss
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: my_track_evo-windows-x64.zip
+          path: |
+            my_track_evo-windows-x64.zip
+            build/windows/installer/my_track_evo-windows-x64-setup.exe
 
   android:
     runs-on: ubuntu-latest

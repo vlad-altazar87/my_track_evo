@@ -25,15 +25,25 @@ class StorageService {
   }) async {
     final uid = _client.auth.currentUser!.id;
     final path = '$uid/$cardId.$extension';
+    await uploadImageToPath(path, bytes);
+    return path;
+  }
+
+  /// Загрузка по готовому пути (используется при досылке офлайн-картинок).
+  Future<void> uploadImageToPath(String path, Uint8List bytes) async {
     await _client.storage.from(bucket).uploadBinary(
           path,
           bytes,
           fileOptions: const FileOptions(upsert: true),
         );
-    // Только что загруженные байты уже известны — кэшируем без скачивания.
+    storeInCache(path, bytes);
+  }
+
+  /// Кладёт байты в кэш памяти и диска — картинка видна без сети
+  /// (например, добавленная офлайн и ещё не загруженная в Storage).
+  void storeInCache(String path, Uint8List bytes) {
     _cache[path] = bytes;
     _writeDiskCache(path, bytes);
-    return path;
   }
 
   Future<void> deleteImage(String path) async {

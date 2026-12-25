@@ -115,13 +115,17 @@ void main() {
     expect(find.text('Архив (0)'), findsOneWidget);
   });
 
-  testWidgets('вид «Плитка» показывает состояние карточек', (tester) async {
+  testWidgets('вид «Плитка» показывает только названия карточек',
+      (tester) async {
     state.setView(BoardView.tiles);
     await pumpBoard(tester, const Size(1200, 800));
-    expect(find.text('Создана'), findsOneWidget);
-    // «В процессе» и «Готово» — заголовок столбца и бейдж карточки.
-    expect(find.text('В процессе'), findsNWidgets(2));
-    expect(find.text('Готово'), findsNWidgets(2));
+    expect(find.text('Создана'), findsNothing);
+    expect(find.text('Задача сделать'), findsOneWidget);
+    expect(find.text('Задача в процессе'), findsOneWidget);
+    expect(find.text('Задача готово'), findsOneWidget);
+    // «В процессе» и «Готово» — только заголовки столбцов.
+    expect(find.text('В процессе'), findsOneWidget);
+    expect(find.text('Готово'), findsOneWidget);
   });
 
   testWidgets('вид «Только список» показывает состояние карточек',

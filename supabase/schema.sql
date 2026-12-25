@@ -62,6 +62,11 @@ create index if not exists cards_user_idx on public.cards (user_id);
 -- Отметка «Начата» для баз, созданных до её появления.
 alter table public.cards add column if not exists started_at timestamptz;
 
+-- Распорядок дня: начало/конец карточки в минутах от полуночи (0..1440).
+-- null — карточка не в распорядке. Для баз, созданных до появления функции.
+alter table public.cards add column if not exists schedule_start integer;
+alter table public.cards add column if not exists schedule_end integer;
+
 -- ---------- RLS: каждый видит только свои данные ----------
 alter table public.profiles enable row level security;
 alter table public.sections enable row level security;

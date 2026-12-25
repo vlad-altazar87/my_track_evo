@@ -22,7 +22,7 @@
 | Картинки | Supabase Storage (приватный бакет `card-images`), `file_picker` (проводник), `pasteboard` (буфер обмена) |
 | Локальные настройки | `shared_preferences` (выбранная тема) |
 | Обновления | GitHub Releases + `http`, `package_info_plus`, `open_filex`, `path_provider` |
-| CI/CD | GitHub Actions (`.github/workflows/release.yml`) |
+| CI/CD | GitHub Actions (`.github/workflows/release.yml`), Inno Setup (`installer/setup.iss`) |
 
 ## Функциональные требования (реализованы)
 
@@ -48,6 +48,7 @@
    списков; у карточки с картинкой — круглое превью), «Расширенный вид»
    (канбан), «Плитка» (три столбца, внутри каждого — сетка квадратных
    карточек: картинка или цветная заглушка с названием поверх).
+   В «Плитке» видно только название карточки поверх картинки/заглушки.
    На узком экране (<860 px, мобильный режим) показывается один столбец
    на всю ширину; переключение между столбцами — кнопками с иконками
    и счётчиками. Кнопка-переключатель принимает перетаскиваемую карточку
@@ -59,8 +60,9 @@
    состояние карточки («Создана» / «В процессе» / «Готово»,
    `CardStatusX.stateLabel`).
 6. **Карточка**: один клик открывает окно с названием, описанием, картинкой.
-   Картинка JPG/PNG — из проводника или буфера обмена, при создании или
-   изменении. Без картинки — выбор одного из 10 базовых цветов
+   Картинка JPG/PNG — из проводника, при создании или изменении; вставка
+   из буфера обмена — только на Windows. Кнопка «В распорядок дня»
+   добавляет карточку на суточную шкалу (см. п. 12). Без картинки — выбор одного из 10 базовых цветов
    (по умолчанию серый, палитра `AppCardColors`).
    Кнопки: «Удалить», «Изменить» (сохранить), «Архив».
    В редакторе картинка показывается целиком (`BoxFit.contain`); клик по
@@ -71,9 +73,12 @@
    на узком экране — бейдж на иконке). Карточка получает отметку
    «В архиве» с датой. Из архива можно вернуть или удалить карточку.
 8. **Поиск**: строка поиска по всем разделам и архивам
-   (title/description, ilike). Клик по найденной карточке переходит к ней:
-   открывает её раздел на доске (на узком экране — нужный столбец) или
-   архив раздела; редактор карточки автоматически не открывается.
+   (title/description, ilike; без сети — поиск по локальному кэшу).
+   Клик по найденной карточке переходит к ней: открывает её раздел
+   на доске (на узком экране — нужный столбец) или архив раздела;
+   редактор автоматически не открывается. Найденная карточка
+   подсвечивается на доске рамкой с автопрокруткой (гаснет через 4 с,
+   `AppState.highlightCard`).
 9. **Темы**: три базовые цветовые темы — Светлая, Тёмная, Океан
    (`AppThemeKind`), выбор в настройках, сохраняется локально.
 10. **Синхронизация**: Supabase Realtime (postgres_changes) обновляет
@@ -82,6 +87,27 @@
     канал переподписывается и данные дочитываются — на Android изменения
     появляются без перезапуска приложения; при обрыве канала —
     автопереподписка через 5 с.
+11. **Офлайн-режим**: при старте данные показываются из локального кэша
+    (`LocalCacheService`, JSON в application support), сеть дочитывает
+    их фоном — без зависшего спиннера. Изменения без сети применяются
+    локально, помечаются «грязными» (upsert при появлении связи),
+    удаления — tombstone-очередью, картинки — очередью загрузки в Storage.
+    Индикатор **Online** в AppBar: зелёная лампочка — связь есть,
+    красная — нет (пинг `/auth/v1/health` каждые 15 с).
+12. **Распорядок дня**: кнопка в AppBar открывает полноэкранный экран
+    (`ScheduleScreen`) со шкалой 00:00–24:00 по 30 минут. Карточки
+    попадают туда кнопкой «В распорядок дня» в редакторе
+    (`cards.schedule_start/schedule_end` — минуты от полуночи),
+    перетаскиваются по шкале и растягиваются за нижний край.
+13. **Вход**: галочка «Запомнить меня» (без неё сессия очищается при
+    следующем запуске) и сброс пароля по коду из письма: шаблон Supabase
+    «Reset password» должен содержать `{{ .Token }}`; приложение вызывает
+    `resetPasswordForEmail` → `verifyOTP(recovery)` → `updateUser`.
+14. **Сплэш**: при запуске 2 секунды показывается `logo.jpeg`
+    (Flutter-экран `_SplashGate` в main.dart; на Android также нативный
+    launch_background с логотипом).
+15. **Иконки**: во всех сборках — `logo.jpeg` из корня проекта
+    (windows/runner/resources/app_icon.ico, mipmap/ic_launcher.png).
 
 ## Структура проекта
 
@@ -92,17 +118,22 @@ lib/
                             # (dart-define или defaultValue; валидация https-URL)
   models/                   # Section, TaskCard (+ CardStatus)
   services/
-    auth_service.dart       # регистрация/вход/выход/удаление аккаунта
+    auth_service.dart       # регистрация/вход/выход/удаление аккаунта,
+                            # сброс пароля по коду из письма
     data_service.dart       # CRUD разделов/карточек, поиск
     storage_service.dart    # картинки: upload/download/delete + кэш в памяти и на диске
-    clipboard_service.dart  # картинка из буфера обмена (pasteboard)
+    clipboard_service.dart  # картинка из буфера обмена (pasteboard, Windows)
+    local_cache_service.dart # офлайн-кэш: снимок данных + очередь изменений
     update_service.dart     # GitHub Releases: проверка, скачивание, установка
   state/
     app_state.dart          # разделы/карточки/архив, realtime, BoardView, mobileColumn
     theme_provider.dart     # выбранная тема (shared_preferences)
   theme/app_themes.dart     # 3 темы + 10 цветов карточек (AppCardColors)
-  screens/                  # auth, home (drawer разделов), board (3 вида),
-                            # card_editor (диалог), archive, search, settings, setup
+  screens/                  # auth («Запомнить меня», сброс пароля),
+                            # home (drawer разделов, Online-индикатор),
+                            # board (3 вида, подсветка поиска),
+                            # card_editor (диалог), archive, search,
+                            # schedule (распорядок дня), settings, setup
   widgets/                  # CardImage, ImageViewer, DateChips, CardColorPicker
 test/                       # модели, валидация конфига, мобильная доска
 supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, storage, RPC, realtime
@@ -116,7 +147,8 @@ supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, stora
 - `profiles` (id → auth.users, display_name)
 - `sections` (user_id, name, position)
 - `cards` (section_id, user_id, title, description, status, color,
-  image_path, position, created_at, started_at, done_at, archived_at)
+  image_path, position, created_at, started_at, done_at, archived_at,
+  schedule_start, schedule_end — минуты от полуночи для распорядка дня)
 
 **RLS обязателен**: каждая таблица фильтрует `user_id = auth.uid()`.
 Никогда не отключайте RLS и не используйте service_role-ключ в клиенте.
@@ -138,6 +170,12 @@ CI-сборки не передают `SUPABASE_URL`/`SUPABASE_ANON_KEY`: исп
 
 В Supabase Dashboard рекомендуется отключить «Confirm email»
 (Authentication → Providers → Email), чтобы вход работал сразу после регистрации.
+Для сброса пароля в шаблон «Reset password» (Authentication → Emails)
+добавьте код `{{ .Token }}` — приложение спрашивает код из письма.
+Для существующих баз выполните миграцию распорядка дня:
+`alter table public.cards add column if not exists schedule_start integer;
+alter table public.cards add column if not exists schedule_end integer;`
+(или весь schema.sql повторно — он идемпотентен).
 
 Команды (пути к SDK на этой машине: `S:\SDK\flutter`, Android SDK `S:\SDK\android-sdk`):
 
@@ -157,10 +195,14 @@ flutter build apk --release
 ## Обновления клиентов
 
 Механизм: **GitHub Releases**. Тег `vX.Y.Z` запускает workflow, который
-собирает Windows-архив и Android APK и прикрепляет их к релизу.
-Клиент (`UpdateService`) сравнивает версию из `pubspec.yaml`
-(`package_info_plus`) с `tag_name` последнего релиза:
-- **Windows**: скачивает `.exe`/`.zip` в «Загрузки» и открывает;
+собирает Windows portable-архив, Windows-установщик (Inno Setup,
+`installer/setup.iss`, per-user без админа, с uninstall) и Android APK
+и прикрепляет их к релизу. Клиент (`UpdateService`) сравнивает версию
+из `pubspec.yaml` (`package_info_plus`) с `tag_name` последнего релиза:
+- **Windows установленная** (рядом с exe есть `unins000.exe`): скачивает
+  setup и запускает его, приложение завершается;
+- **Windows portable**: скачивает zip, распаковывает и запускает скрипт,
+  который ждёт выхода приложения, заменяет файлы (robocopy) и перезапускает;
 - **Android**: скачивает APK и открывает системным установщиком
   (нужны `REQUEST_INSTALL_PACKAGES` и FileProvider — уже настроены).
 Версия в `pubspec.yaml` (`version: X.Y.Z+N`) должна повышаться перед тегом.

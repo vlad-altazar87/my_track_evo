@@ -4,9 +4,11 @@ import 'package:provider/provider.dart';
 import '../models/section.dart';
 import '../models/task_card.dart';
 import '../state/app_state.dart';
+import '../widgets/online_indicator.dart';
 import 'archive_screen.dart';
 import 'board_screen.dart';
 import 'card_editor_screen.dart';
+import 'schedule_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
 
@@ -55,6 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } else {
       state.setMobileColumn(card.status);
+      state.highlightCard(card.id);
     }
   }
 
@@ -158,6 +161,14 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: Text(selected?.name ?? 'My Track Evo'),
         actions: [
+          const OnlineIndicator(),
+          IconButton(
+            tooltip: 'Распорядок дня',
+            icon: const Icon(Icons.schedule),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const ScheduleScreen()),
+            ),
+          ),
           IconButton(
             tooltip: 'Поиск по всем разделам',
             icon: const Icon(Icons.search),
@@ -271,7 +282,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
-      body: state.loading && state.sections.isEmpty
+      body: state.loading && state.sections.isEmpty && state.cards.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : state.error != null && state.sections.isEmpty
               ? Center(

@@ -31,6 +31,10 @@ class DataService {
     return Section.fromMap(row);
   }
 
+  /// Полная запись раздела (в т.ч. офлайн-созданного с клиентским id).
+  Future<void> upsertSection(Section section) =>
+      _client.from('sections').upsert(section.toMap());
+
   Future<void> renameSection(String id, String name) =>
       _client.from('sections').update({'name': name}).eq('id', id);
 
@@ -60,6 +64,8 @@ class DataService {
     required CardStatus status,
     required String color,
     required double position,
+    int? scheduleStart,
+    int? scheduleEnd,
   }) async {
     final now = DateTime.now().toUtc();
     final row = await _client
@@ -76,6 +82,8 @@ class DataService {
           if (status == CardStatus.doing)
             'started_at': now.toIso8601String(),
           if (status == CardStatus.done) 'done_at': now.toIso8601String(),
+          'schedule_start': scheduleStart,
+          'schedule_end': scheduleEnd,
         })
         .select()
         .single();
@@ -96,12 +104,18 @@ class DataService {
           'archived_at': card.archivedAt?.toIso8601String(),
           'position': card.position,
           'section_id': card.sectionId,
+          'schedule_start': card.scheduleStart,
+          'schedule_end': card.scheduleEnd,
         })
         .eq('id', card.id)
         .select()
         .single();
     return TaskCard.fromMap(row);
   }
+
+  /// Полная запись карточки (в т.ч. офлайн-созданной с клиентским id).
+  Future<void> upsertCard(TaskCard card) =>
+      _client.from('cards').upsert(card.toMap());
 
   Future<TaskCard> archiveCard(TaskCard card) => updateCard(
       card.copyWith(archivedAt: DateTime.now().toUtc()));

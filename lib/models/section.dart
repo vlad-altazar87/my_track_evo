@@ -21,6 +21,14 @@ class Section {
         createdAt: DateTime.parse(map['created_at'] as String),
       );
 
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'user_id': userId,
+        'name': name,
+        'position': position,
+        'created_at': createdAt.toUtc().toIso8601String(),
+      };
+
   Section copyWith({String? name, int? position}) => Section(
         id: id,
         userId: userId,

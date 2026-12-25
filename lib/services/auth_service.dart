@@ -26,6 +26,26 @@ class AuthService {
 
   Future<void> signOut() => _client.auth.signOut();
 
+  /// Письмо для сброса пароля. Шаблон «Reset password» в Supabase должен
+  /// содержать код {{ .Token }} — тогда сброс работает без веб-сайта.
+  Future<void> sendPasswordResetCode(String email) =>
+      _client.auth.resetPasswordForEmail(email);
+
+  /// Проверка кода из письма и установка нового пароля.
+  Future<void> confirmPasswordReset({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    await _client.auth.verifyOTP(
+      email: email,
+      token: code,
+      type: OtpType.recovery,
+    );
+    await _client.auth.updateUser(UserAttributes(password: newPassword));
+    await _client.auth.signOut();
+  }
+
   /// Полное удаление профиля и всех данных (RPC delete_account в schema.sql).
   Future<void> deleteAccount() async {
     await _client.rpc('delete_account');
