@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config.dart';
+import '../models/notification_settings.dart';
 import '../models/section.dart';
 import '../models/task_card.dart';
 import '../services/data_service.dart';
@@ -44,6 +47,10 @@ class AppState extends ChangeNotifier {
 
   /// Столбец, который показан на узком экране (по одному столбцу).
   CardStatus mobileColumn = CardStatus.todo;
+
+  /// Настройки оповещений о дедлайнах и распорядке дня.
+  NotificationSettings notificationSettings = const NotificationSettings();
+  bool _settingsDirty = false;
 
   RealtimeChannel? _channel;
   Timer? _refreshDebounce;
@@ -113,6 +120,7 @@ class AppState extends ChangeNotifier {
     loading = sections.isEmpty;
     error = null;
     notifyListeners();
+    await _loadLocalSettings();
     _startPing();
     await syncNow();
     if (!online && sections.isEmpty) {
@@ -120,6 +128,43 @@ class AppState extends ChangeNotifier {
     }
     loading = false;
     notifyListeners();
+    _precacheImages();
+    // Часовой пояс устройства мог смениться — серверу он нужен
+    // для расчёта времени распорядка дня в письмах.
+    final offset = DateTime.now().timeZoneOffset.inMinutes;
+    if (notificationSettings.tzOffsetMinutes != offset) {
+      unawaited(updateNotificationSettings(notificationSettings));
+    }
+  }
+
+  /// Настройки оповещений: сначала локальная копия, затем серверная.
+  Future<void> _loadLocalSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('notification_settings');
+      if (raw != null && !_disposed) {
+        notificationSettings =
+            NotificationSettings.fromMap(jsonDecode(raw) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocalSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          'notification_settings', jsonEncode(notificationSettings.toMap()));
+    } catch (_) {}
+  }
+
+  /// Прогрев кэша картинок после загрузки данных, чтобы доска
+  /// показывала их сразу, без ожидания запроса каждым виджетом.
+  void _precacheImages() {
+    final paths = [...cards, ...archivedCards]
+        .map((c) => c.imagePath)
+        .whereType<String>()
+        .toSet();
+    unawaited(storage.precacheImages(paths));
   }
 
   void reset() {
@@ -133,8 +178,80 @@ class AppState extends ChangeNotifier {
     cards = [];
     archivedCards = [];
     _snapshot = CacheSnapshot();
+    notificationSettings = const NotificationSettings();
+    _settingsDirty = false;
     error = null;
     notifyListeners();
+  }
+
+  // ---------- Настройки оповещений ----------
+
+  Future<void> updateNotificationSettings(NotificationSettings settings) async {
+    notificationSettings = settings.copyWith(
+      tzOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+    );
+    _saveLocalSettings();
+    notifyListeners();
+    try {
+      await _data.upsertNotificationSettings(notificationSettings);
+      _settingsDirty = false;
+      _setOnline(true);
+    } catch (e) {
+      if (!_isNetworkError(e)) rethrow;
+      _settingsDirty = true;
+      _setOnline(false);
+    }
+  }
+
+  // ---------- Импорт резервной копии ----------
+
+  /// Восстановление из бэкапа: разделы и карточки upsert-ятся по id
+  /// (существующие обновляются, новые добавляются, ничего не удаляется),
+  /// картинки загружаются в Storage. При обрыве сети изменения
+  /// остаются в офлайн-очереди.
+  Future<void> importBackup({
+    required List<Section> importSections,
+    required List<TaskCard> importCards,
+    required Map<String, Uint8List> images,
+  }) async {
+    for (final entry in images.entries) {
+      try {
+        await storage.uploadImageToPath(entry.key, entry.value);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+        await _queueImage(entry.key, entry.value);
+      }
+    }
+    for (final section in importSections) {
+      try {
+        await _data.upsertSection(section);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+        _snapshot.dirtySections.add(section.id);
+      }
+      final i = sections.indexWhere((s) => s.id == section.id);
+      if (i >= 0) {
+        sections[i] = section;
+      } else {
+        sections.add(section);
+      }
+    }
+    sections.sort((a, b) => a.position.compareTo(b.position));
+    for (final card in importCards) {
+      try {
+        await _data.upsertCard(card);
+      } catch (e) {
+        if (!_isNetworkError(e)) rethrow;
+        _setOnline(false);
+        _snapshot.dirtyCards.add(card.id);
+      }
+      _replaceCard(card);
+    }
+    _persist();
+    await refresh();
+    _precacheImages();
   }
 
   /// Изменения с других устройств приходят через Supabase Realtime.
@@ -154,6 +271,12 @@ class AppState extends ChangeNotifier {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'sections',
+          callback: (_) => _scheduleRefresh(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'notification_settings',
           callback: (_) => _scheduleRefresh(),
         )
         .subscribe((status, error) {
@@ -189,6 +312,15 @@ class AppState extends ChangeNotifier {
           _mergeCards(results[2] as List<TaskCard>, archivedCards)
             ..sort((a, b) => (b.archivedAt ?? DateTime(0))
                 .compareTo(a.archivedAt ?? DateTime(0)));
+      if (!_settingsDirty) {
+        try {
+          final serverSettings = await _data.fetchNotificationSettings();
+          if (serverSettings != null) {
+            notificationSettings = serverSettings;
+            _saveLocalSettings();
+          }
+        } catch (_) {}
+      }
       _setOnline(true);
       _persist();
       notifyListeners();
@@ -333,6 +465,10 @@ class AppState extends ChangeNotifier {
         await _data.deleteSection(id);
         _snapshot.deletedSections.remove(id);
       }
+      if (_settingsDirty) {
+        await _data.upsertNotificationSettings(notificationSettings);
+        _settingsDirty = false;
+      }
       _setOnline(true);
       _persist();
     } catch (_) {
@@ -471,6 +607,7 @@ class AppState extends ChangeNotifier {
     String imageExtension = 'png',
     int? scheduleStart,
     int? scheduleEnd,
+    DateTime? deadline,
   }) async {
     final position = cardsOf(sectionId, status: status).length.toDouble();
     TaskCard card;
@@ -484,6 +621,7 @@ class AppState extends ChangeNotifier {
         position: position,
         scheduleStart: scheduleStart,
         scheduleEnd: scheduleEnd,
+        deadline: deadline,
       );
       _setOnline(true);
     } catch (e) {
@@ -506,6 +644,7 @@ class AppState extends ChangeNotifier {
         position: position,
         scheduleStart: scheduleStart,
         scheduleEnd: scheduleEnd,
+        deadline: deadline,
       );
       _snapshot.dirtyCards.add(card.id);
     }

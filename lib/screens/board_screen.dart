@@ -650,7 +650,7 @@ Widget _listBody(
   final scheme = Theme.of(context).colorScheme;
   return _HighlightScroll(
     cards: cards,
-    itemExtent: 76,
+    itemExtent: 88,
     builder: (controller) => ListView.builder(
     controller: controller,
     padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -684,10 +684,31 @@ Widget _listBody(
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: Text(
-                _cardStateSubtitle(card),
-                style: TextStyle(color: scheme.onSurfaceVariant),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _cardStateSubtitle(card),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                  if (card.deadline != null)
+                    Text(
+                      'Дедлайн ${formatDate(card.deadline!)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: card.deadline!.isBefore(DateTime.now()) &&
+                                card.status != CardStatus.done
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                ],
               ),
+              isThreeLine: true,
               onTap: () => CardEditorDialog.show(context,
                   card: card, sectionId: card.sectionId),
             ),
@@ -738,8 +759,8 @@ Widget _tilesBody(
   );
 }
 
-/// Квадратная плитка: картинка целиком (или цветная заглушка)
-/// и только название поверх неё снизу.
+/// Квадратная плитка: либо картинка целиком без текста,
+/// либо монотонный выбранный цвет с названием по центру тела плитки.
 class _TileCard extends StatelessWidget {
   const _TileCard({required this.card});
 
@@ -747,6 +768,11 @@ class _TileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = AppCardColors.of(card.color);
+    final textColor = ThemeData.estimateBrightnessForColor(color) ==
+            Brightness.dark
+        ? Colors.white
+        : Colors.black87;
     return AspectRatio(
       aspectRatio: 1,
       child: Card(
@@ -755,31 +781,24 @@ class _TileCard extends StatelessWidget {
         child: InkWell(
           onTap: () => CardEditorDialog.show(context,
               card: card, sectionId: card.sectionId),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              CardImage(card: card, fit: BoxFit.contain, showTitle: false),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: card.imagePath != null
+              ? CardImage(card: card, fit: BoxFit.contain, showTitle: false)
+              : Container(
+                  color: color,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.all(8),
                   child: Text(
                     card.title.isEmpty ? 'Без названия' : card.title,
-                    maxLines: 1,
+                    textAlign: TextAlign.center,
+                    maxLines: 4,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );

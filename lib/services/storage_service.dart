@@ -89,6 +89,24 @@ class StorageService {
     return bytes;
   }
 
+  /// Фоновая загрузка картинок в кэш (после старта/синхронизации),
+  /// чтобы виджеты показывали их мгновенно. Ошибки игнорируются —
+  /// виджет повторит запрос сам.
+  Future<void> precacheImages(Iterable<String> paths) async {
+    final queue = paths.where((p) => !_cache.containsKey(p)).toList();
+    const workers = 4;
+    var i = 0;
+    Future<void> worker() async {
+      while (i < queue.length) {
+        final path = queue[i++];
+        try {
+          await downloadImage(path);
+        } catch (_) {}
+      }
+    }
+    await Future.wait(List.generate(workers, (_) => worker()));
+  }
+
   void invalidate(String path) {
     _cache.remove(path);
     _cacheFile(path).then((file) async {

@@ -1,10 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/auth_service.dart';
+import '../services/backup_service.dart';
+import '../services/storage_service.dart';
+import '../models/notification_settings.dart';
 import '../services/update_service.dart';
 import '../state/app_state.dart';
 import '../state/theme_provider.dart';
@@ -20,7 +26,33 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final _updates = UpdateService();
   bool _checkingUpdate = false;
+  bool _backupBusy = false;
   String _version = '';
+
+  static const _remindOptions = [5, 10, 15, 30, 60, 120, 180, 1440];
+
+  /// Настройки применяются локально сразу; при ошибке записи в базу
+  /// (например, миграция ещё не выполнена) показываем сообщение.
+  Future<void> _saveNotif(NotificationSettings settings) async {
+    try {
+      await context.read<AppState>().updateNotificationSettings(settings);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'Настройка сохранена локально, но не записана в базу: $e')));
+      }
+    }
+  }
+
+  static String _remindLabel(int minutes) => switch (minutes) {
+        < 60 => '$minutes мин',
+        60 => '1 час',
+        120 => '2 часа',
+        180 => '3 часа',
+        1440 => '1 день',
+        _ => '${minutes ~/ 60} ч',
+      };
 
   @override
   void initState() {
@@ -94,6 +126,89 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  // ---------- Резервная копия (Windows) ----------
+
+  Future<void> _exportBackup() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final state = context.read<AppState>();
+    final storage = context.read<StorageService>();
+    setState(() => _backupBusy = true);
+    try {
+      final json = await BackupService(state, storage).exportJson();
+      if (!mounted) return;
+      final now = DateTime.now();
+      String two(int n) => n.toString().padLeft(2, '0');
+      final uri = await FilePicker.saveFile(
+        dialogTitle: 'Сохранить резервную копию',
+        fileName:
+            'my-track-evo-backup-${now.year}${two(now.month)}${two(now.day)}.json',
+        bytes: Uint8List.fromList(utf8.encode(json)),
+        mimeType: 'application/json',
+        windowsOptions: const WindowsOptions(saveExtensions: ['json']),
+      );
+      if (uri == null) return;
+      messenger.showSnackBar(SnackBar(
+          content: Text('Резервная копия сохранена: ${uri.toFilePath()}')));
+    } catch (e) {
+      messenger.showSnackBar(
+          SnackBar(content: Text('Не удалось экспортировать: $e')));
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _importBackup() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final state = context.read<AppState>();
+    final uid = context.read<AuthService>().currentUser?.id;
+    if (uid == null) return;
+    setState(() => _backupBusy = true);
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: 'Открыть резервную копию',
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (files.isEmpty) return;
+      final bytes = await files.first.readAsBytes();
+      final data = BackupService.parse(utf8.decode(bytes), uid);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Импортировать резервную копию?'),
+          content: Text(
+              'Разделов: ${data.sections.length}, карточек (включая архив): '
+              '${data.cards.length}, картинок: ${data.images.length}.\n\n'
+              'Существующие записи с теми же id будут обновлены, новые '
+              'добавятся. Текущие данные не удаляются.'
+              '${data.skippedImages > 0 ? '\n\nВнимание: ${data.skippedImages} картинок не было в копии (экспорт без сети).' : ''}'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Импортировать')),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await state.importBackup(
+        importSections: data.sections,
+        importCards: data.cards,
+        images: data.images,
+      );
+      messenger.showSnackBar(
+          const SnackBar(content: Text('Импорт завершён')));
+    } catch (e) {
+      messenger.showSnackBar(
+          SnackBar(content: Text('Не удалось импортировать: $e')));
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
   Future<void> _logout() async {
     final auth = context.read<AuthService>();
     final state = context.read<AppState>();
@@ -164,6 +279,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final auth = context.read<AuthService>();
     final themes = context.watch<ThemeProvider>();
+    final state = context.watch<AppState>();
+    final notif = state.notificationSettings;
     final scheme = Theme.of(context).colorScheme;
     final user = auth.currentUser;
 
@@ -221,6 +338,133 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 16),
+          Text('Оповещения о дедлайнах',
+              style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active_outlined),
+                  title: const Text('Пуш на устройстве'),
+                  subtitle: Text(Platform.isAndroid
+                      ? 'Приходит в назначенное время, даже если приложение закрыто'
+                      : 'Показывается, пока приложение запущено'),
+                  value: notif.deadlinePush,
+                  onChanged: (v) =>
+                      _saveNotif(notif.copyWith(deadlinePush: v)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.mail_outline),
+                  title: const Text('Письмо на почту'),
+                  subtitle: Text(user?.email ?? ''),
+                  value: notif.deadlineEmail,
+                  onChanged: (v) =>
+                      _saveNotif(notif.copyWith(deadlineEmail: v)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.timer_outlined),
+                  title: const Text('Напоминать за'),
+                  trailing: DropdownButton<int>(
+                    value: notif.deadlineRemindMinutes,
+                    items: [
+                      for (final m in _remindOptions)
+                        DropdownMenuItem(value: m, child: Text(_remindLabel(m))),
+                    ],
+                    onChanged: (m) {
+                      if (m != null) {
+                        _saveNotif(notif.copyWith(deadlineRemindMinutes: m));
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text('Оповещения о распорядке дня',
+              style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active_outlined),
+                  title: const Text('Пуш на устройстве'),
+                  subtitle: Text(Platform.isAndroid
+                      ? 'Ежедневно перед началом карточки; работает и при закрытом приложении'
+                      : 'Показывается, пока приложение запущено'),
+                  value: notif.schedulePush,
+                  onChanged: (v) =>
+                      _saveNotif(notif.copyWith(schedulePush: v)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.mail_outline),
+                  title: const Text('Письмо на почту'),
+                  subtitle: Text(user?.email ?? ''),
+                  value: notif.scheduleEmail,
+                  onChanged: (v) =>
+                      _saveNotif(notif.copyWith(scheduleEmail: v)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.timer_outlined),
+                  title: const Text('Напоминать за'),
+                  trailing: DropdownButton<int>(
+                    value: notif.scheduleRemindMinutes,
+                    items: [
+                      for (final m in _remindOptions)
+                        DropdownMenuItem(value: m, child: Text(_remindLabel(m))),
+                    ],
+                    onChanged: (m) {
+                      if (m != null) {
+                        _saveNotif(notif.copyWith(scheduleRemindMinutes: m));
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Почтовые оповещения отправляет сервер Supabase (Edge Function '
+            'notify + pg_cron). Если письма не приходят — выполните настройку '
+            'по инструкции в README («Оповещения на почту»).',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          if (Platform.isWindows) ...[
+            const SizedBox(height: 16),
+            Text('Резервная копия',
+                style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('Экспорт базы в файл'),
+                    subtitle: const Text(
+                        'Разделы, карточки, архив и картинки — один JSON-файл'),
+                    trailing: _backupBusy
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : null,
+                    onTap: _backupBusy ? null : _exportBackup,
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.upload_outlined),
+                    title: const Text('Импорт базы из файла'),
+                    subtitle: const Text(
+                        'Существующие записи обновятся, новые добавятся'),
+                    onTap: _backupBusy ? null : _importBackup,
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           Text('Приложение', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),

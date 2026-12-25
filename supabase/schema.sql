@@ -67,10 +67,45 @@ alter table public.cards add column if not exists started_at timestamptz;
 alter table public.cards add column if not exists schedule_start integer;
 alter table public.cards add column if not exists schedule_end integer;
 
+-- Дедлайн карточки (UTC); null — не задан.
+alter table public.cards add column if not exists deadline timestamptz;
+
+-- ---------- Настройки оповещений (дедлайны и распорядок дня) ----------
+create table if not exists public.notification_settings (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  deadline_remind_minutes integer not null default 60,
+  deadline_email boolean not null default false,
+  deadline_push boolean not null default true,
+  schedule_remind_minutes integer not null default 15,
+  schedule_email boolean not null default false,
+  schedule_push boolean not null default true,
+  -- Смещение часового пояса устройства от UTC в минутах: нужно серверу
+  -- для расчёта времени распорядка дня (шкала в локальном времени).
+  tz_offset_minutes integer not null default 0,
+  updated_at timestamptz not null default now()
+);
+
+-- Журнал отправленных оповещений (защита от повторной отправки).
+-- due_at: время дедлайна либо начало карточки в распорядке (UTC за сегодня).
+create table if not exists public.notification_log (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  card_id uuid not null references public.cards (id) on delete cascade,
+  kind text not null check (kind in ('deadline', 'schedule')),
+  channel text not null check (channel in ('email', 'push')),
+  due_at timestamptz not null,
+  sent_at timestamptz not null default now(),
+  unique (card_id, kind, channel, due_at)
+);
+create index if not exists notification_log_user_idx
+  on public.notification_log (user_id, sent_at desc);
+
 -- ---------- RLS: каждый видит только свои данные ----------
 alter table public.profiles enable row level security;
 alter table public.sections enable row level security;
 alter table public.cards enable row level security;
+alter table public.notification_settings enable row level security;
+alter table public.notification_log enable row level security;
 
 drop policy if exists "profiles_own" on public.profiles;
 create policy "profiles_own" on public.profiles
@@ -83,6 +118,15 @@ create policy "sections_own" on public.sections
 drop policy if exists "cards_own" on public.cards;
 create policy "cards_own" on public.cards
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "notification_settings_own" on public.notification_settings;
+create policy "notification_settings_own" on public.notification_settings
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Журнал пишет серверная функция (service_role); клиент только читает свой.
+drop policy if exists "notification_log_own" on public.notification_log;
+create policy "notification_log_own" on public.notification_log
+  for select using (user_id = auth.uid());
 
 -- ---------- Хранилище картинок ----------
 insert into storage.buckets (id, name, public)
@@ -132,6 +176,12 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'cards'
   ) then
     alter publication supabase_realtime add table public.cards;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'notification_settings'
+  ) then
+    alter publication supabase_realtime add table public.notification_settings;
   end if;
 end;
 $$;

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:my_track_evo/models/notification_settings.dart';
 import 'package:my_track_evo/models/task_card.dart';
 
 void main() {
@@ -87,6 +88,59 @@ void main() {
       final card =
           TaskCard.fromMap({...baseMap, 'image_path': 'u1/c1.png'});
       expect(card.copyWith(clearImage: true).imagePath, null);
+    });
+
+    test('deadline читается, пишется и снимается', () {
+      final card = TaskCard.fromMap(
+          {...baseMap, 'deadline': '2026-12-30T15:00:00Z'});
+      expect(card.deadline, DateTime.utc(2026, 12, 30, 15));
+      expect(card.toMap()['deadline'], '2026-12-30T15:00:00.000Z');
+      expect(card.copyWith(clearDeadline: true).deadline, null);
+      final changed = card.copyWith(deadline: DateTime.utc(2027, 1, 1));
+      expect(changed.deadline, DateTime.utc(2027, 1, 1));
+    });
+
+    test('распорядок дня читается и снимается', () {
+      final card = TaskCard.fromMap(
+          {...baseMap, 'schedule_start': 540, 'schedule_end': 600});
+      expect(card.inSchedule, true);
+      final removed = card.copyWith(
+          clearScheduleStart: true, clearScheduleEnd: true);
+      expect(removed.inSchedule, false);
+    });
+  });
+
+  group('NotificationSettings', () {
+    test('значения по умолчанию', () {
+      const s = NotificationSettings();
+      expect(s.deadlineRemindMinutes, 60);
+      expect(s.deadlinePush, true);
+      expect(s.deadlineEmail, false);
+      expect(s.scheduleRemindMinutes, 15);
+      expect(s.schedulePush, true);
+      expect(s.scheduleEmail, false);
+    });
+
+    test('fromMap/toMap сохраняют значения', () {
+      const s = NotificationSettings(
+        deadlineRemindMinutes: 30,
+        deadlineEmail: true,
+        scheduleRemindMinutes: 5,
+        schedulePush: false,
+        tzOffsetMinutes: 180,
+      );
+      final restored = NotificationSettings.fromMap(s.toMap());
+      expect(restored.deadlineRemindMinutes, 30);
+      expect(restored.deadlineEmail, true);
+      expect(restored.scheduleRemindMinutes, 5);
+      expect(restored.schedulePush, false);
+      expect(restored.tzOffsetMinutes, 180);
+    });
+
+    test('fromMap с пустой картой даёт значения по умолчанию', () {
+      final s = NotificationSettings.fromMap({});
+      expect(s.deadlineRemindMinutes, 60);
+      expect(s.schedulePush, true);
     });
   });
 

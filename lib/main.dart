@@ -11,6 +11,7 @@ import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/auth_service.dart';
 import 'services/data_service.dart';
+import 'services/notification_service.dart';
 import 'services/storage_service.dart';
 import 'state/app_state.dart';
 import 'state/theme_provider.dart';
@@ -52,6 +53,10 @@ class MyTrackEvoApp extends StatelessWidget {
               context.read<StorageService>(),
             ),
             update: (_, data, state) => state!,
+          ),
+          Provider<NotificationService>(
+            create: (context) => NotificationService(context.read<AppState>()),
+            dispose: (_, service) => service.dispose(),
           ),
         ],
       ],

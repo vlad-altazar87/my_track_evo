@@ -59,6 +59,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
   bool _imageRemoved = false;
   bool _busy = false;
   late bool _inSchedule = widget.card?.inSchedule ?? false;
+  DateTime? _deadline;
 
   bool get _isCreate => widget.card == null;
 
@@ -70,6 +71,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     _description = TextEditingController(text: card?.description ?? '');
     _status = card?.status ?? widget.initialStatus;
     _color = card?.color ?? 'grey';
+    _deadline = card?.deadline;
   }
 
   @override
@@ -82,6 +84,39 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
   bool get _hasImage =>
       _newImage != null ||
       (!_imageRemoved && widget.card?.imagePath != null);
+
+  /// Старт по умолчанию для распорядка дня: текущее время + 30 минут,
+  /// округлённое вверх до сетки 30 минут; длительность — 30 минут.
+  (int, int) _defaultSchedule() {
+    final now = DateTime.now();
+    final minutes = now.hour * 60 + now.minute;
+    final start = (((minutes + 30) / 30).ceil() * 30).clamp(0, 1410);
+    return (start, start + 30);
+  }
+
+  /// Выбор даты и времени дедлайна.
+  Future<void> _pickDeadline() async {
+    final now = DateTime.now();
+    final initial = _deadline?.toLocal() ?? now;
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial.isBefore(now) ? now : initial,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 5),
+      helpText: 'Дата дедлайна',
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialEntryMode: TimePickerEntryMode.input,
+      initialTime: TimeOfDay.fromDateTime(initial),
+      helpText: 'Время дедлайна',
+    );
+    if (time == null || !mounted) return;
+    setState(() {
+      _deadline = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    });
+  }
 
   Future<void> _pickFromFile() async {
     final files = await FilePicker.pickFiles(
@@ -160,6 +195,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
       return;
     }
     final state = context.read<AppState>();
+    final (defStart, defEnd) = _defaultSchedule();
     await _run(() async {
       if (_isCreate) {
         await state.createCard(
@@ -170,8 +206,9 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
           color: _color,
           imageBytes: _newImage,
           imageExtension: _newImageExt,
-          scheduleStart: _inSchedule ? 9 * 60 : null,
-          scheduleEnd: _inSchedule ? 10 * 60 : null,
+          scheduleStart: _inSchedule ? defStart : null,
+          scheduleEnd: _inSchedule ? defEnd : null,
+          deadline: _deadline,
         );
       } else {
         var card = widget.card!.copyWith(
@@ -179,13 +216,15 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
           description: _description.text.trim(),
           color: _color,
           scheduleStart: _inSchedule
-              ? (widget.card!.scheduleStart ?? 9 * 60)
+              ? (widget.card!.scheduleStart ?? defStart)
               : null,
           scheduleEnd: _inSchedule
-              ? (widget.card!.scheduleEnd ?? 10 * 60)
+              ? (widget.card!.scheduleEnd ?? defEnd)
               : null,
           clearScheduleStart: !_inSchedule,
           clearScheduleEnd: !_inSchedule,
+          deadline: _deadline,
+          clearDeadline: _deadline == null,
         );
         if (card.status != _status) {
           card = card.copyWith(
@@ -400,18 +439,40 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
             ),
           ),
           const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: _busy
-                ? null
-                : () => setState(() => _inSchedule = !_inSchedule),
-            icon: Icon(
-                _inSchedule
-                    ? Icons.event_busy_outlined
-                    : Icons.schedule,
-                size: 18),
-            label: Text(_inSchedule
-                ? 'Убрать из распорядка дня'
-                : 'В распорядок дня'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() => _inSchedule = !_inSchedule),
+                icon: Icon(
+                    _inSchedule
+                        ? Icons.event_busy_outlined
+                        : Icons.schedule,
+                    size: 18),
+                label: Text(_inSchedule
+                    ? 'Убрать из распорядка дня'
+                    : 'В распорядок дня'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _pickDeadline,
+                icon: const Icon(Icons.alarm, size: 18),
+                label: Text(_deadline == null
+                    ? 'Дедлайн'
+                    : 'Дедлайн: ${formatDate(_deadline!)}'),
+              ),
+              if (_deadline != null)
+                IconButton(
+                  tooltip: 'Убрать дедлайн',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _deadline = null),
+                ),
+            ],
           ),
           if (card != null) ...[
             const SizedBox(height: 16),

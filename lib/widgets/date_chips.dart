@@ -31,10 +31,23 @@ class DateChips extends StatelessWidget {
         _chip(context, 'В архиве ${formatDate(card.archivedAt!)}',
             scheme.tertiaryContainer),
     ];
+    Widget? deadlineChip;
+    final deadline = card.deadline;
+    if (deadline != null) {
+      final overdue = deadline.isBefore(DateTime.now()) &&
+          card.status != CardStatus.done;
+      deadlineChip = _chip(
+        context,
+        'Дедлайн ${formatDate(deadline)}',
+        overdue ? scheme.errorContainer : scheme.secondaryContainer,
+      );
+    }
     return Wrap(
       spacing: 6,
       runSpacing: 4,
-      children: compact ? chips.take(1).toList() : chips,
+      children: compact
+          ? [chips.first, if (deadlineChip != null) deadlineChip]
+          : [...chips, if (deadlineChip != null) deadlineChip],
     );
   }
 

@@ -38,6 +38,7 @@ class TaskCard {
     required this.position,
     this.scheduleStart,
     this.scheduleEnd,
+    this.deadline,
   });
 
   final String id;
@@ -62,6 +63,9 @@ class TaskCard {
   /// Распорядок дня: минуты от полуночи (0..1440), null — не в распорядке.
   final int? scheduleStart;
   final int? scheduleEnd;
+
+  /// Дедлайн карточки (UTC), null — не задан.
+  final DateTime? deadline;
 
   bool get isArchived => archivedAt != null;
   bool get inSchedule => scheduleStart != null && scheduleEnd != null;
@@ -88,6 +92,9 @@ class TaskCard {
         position: (map['position'] as num?)?.toDouble() ?? 0,
         scheduleStart: (map['schedule_start'] as num?)?.toInt(),
         scheduleEnd: (map['schedule_end'] as num?)?.toInt(),
+        deadline: map['deadline'] == null
+            ? null
+            : DateTime.parse(map['deadline'] as String),
       );
 
   Map<String, dynamic> toMap() => {
@@ -106,6 +113,7 @@ class TaskCard {
         'archived_at': archivedAt?.toUtc().toIso8601String(),
         'schedule_start': scheduleStart,
         'schedule_end': scheduleEnd,
+        'deadline': deadline?.toUtc().toIso8601String(),
       };
 
   TaskCard copyWith({
@@ -127,6 +135,8 @@ class TaskCard {
     bool clearScheduleStart = false,
     int? scheduleEnd,
     bool clearScheduleEnd = false,
+    DateTime? deadline,
+    bool clearDeadline = false,
   }) =>
       TaskCard(
         id: id,
@@ -148,5 +158,6 @@ class TaskCard {
             clearScheduleStart ? null : (scheduleStart ?? this.scheduleStart),
         scheduleEnd:
             clearScheduleEnd ? null : (scheduleEnd ?? this.scheduleEnd),
+        deadline: clearDeadline ? null : (deadline ?? this.deadline),
       );
 }

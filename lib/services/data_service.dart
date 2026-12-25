@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models/notification_settings.dart';
 import '../models/section.dart';
 import '../models/task_card.dart';
 
@@ -66,6 +67,7 @@ class DataService {
     required double position,
     int? scheduleStart,
     int? scheduleEnd,
+    DateTime? deadline,
   }) async {
     final now = DateTime.now().toUtc();
     final row = await _client
@@ -84,6 +86,7 @@ class DataService {
           if (status == CardStatus.done) 'done_at': now.toIso8601String(),
           'schedule_start': scheduleStart,
           'schedule_end': scheduleEnd,
+          'deadline': deadline?.toUtc().toIso8601String(),
         })
         .select()
         .single();
@@ -106,6 +109,7 @@ class DataService {
           'section_id': card.sectionId,
           'schedule_start': card.scheduleStart,
           'schedule_end': card.scheduleEnd,
+          'deadline': card.deadline?.toUtc().toIso8601String(),
         })
         .eq('id', card.id)
         .select()
@@ -131,6 +135,22 @@ class DataService {
     await Future.wait(positions.entries.map((e) =>
         _client.from('cards').update({'position': e.value}).eq('id', e.key)));
   }
+
+  // ---------- Настройки оповещений ----------
+
+  Future<NotificationSettings?> fetchNotificationSettings() async {
+    final row = await _client
+        .from('notification_settings')
+        .select()
+        .eq('user_id', _uid)
+        .maybeSingle();
+    return row == null ? null : NotificationSettings.fromMap(row);
+  }
+
+  Future<void> upsertNotificationSettings(NotificationSettings settings) =>
+      _client
+          .from('notification_settings')
+          .upsert({'user_id': _uid, ...settings.toMap()});
 
   // ---------- Поиск по всем разделам, включая архивы ----------
 

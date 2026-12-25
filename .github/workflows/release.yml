@@ -16,6 +16,16 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
+      # flutter_local_notifications_windows требует C++ ATL (atlbase.h).
+      # В образе windows-latest он обычно есть; если нет — доустанавливаем.
+      - name: Ensure C++ ATL
+        shell: pwsh
+        run: |
+          $atl = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\atlmfc\include\atlbase.h" -ErrorAction SilentlyContinue
+          if (-not $atl) {
+            $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            Start-Process -Wait "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vs_installer.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.ATL --quiet --norestart"
+          }
       - name: Build Windows
         # Supabase URL и publishable-ключ — публичные значения из defaultValue
         # в lib/config.dart; секреты для них не используются (ошибка в секрете

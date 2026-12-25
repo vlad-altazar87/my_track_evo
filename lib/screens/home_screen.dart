@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/section.dart';
 import '../models/task_card.dart';
+import '../services/notification_service.dart';
 import '../state/app_state.dart';
 import '../widgets/online_indicator.dart';
 import 'archive_screen.dart';
@@ -30,6 +31,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (state.sections.isEmpty && !state.loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) => state.load());
     }
+    // Локальные уведомления о дедлайнах и распорядке дня.
+    context.read<NotificationService>().init();
     // Возврат из фона (особенно Android): сокет Realtime мог умереть —
     // переподписываемся и дочитываем изменения без перезапуска приложения.
     _lifecycle = AppLifecycleListener(
@@ -157,9 +160,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final selected = _selected;
     final scheme = Theme.of(context).colorScheme;
 
+    // На узком экране заголовок не помещается рядом с кнопками —
+    // название раздела видно в drawer, плашку убираем.
+    final wide = MediaQuery.of(context).size.width >= 860;
     return Scaffold(
       appBar: AppBar(
-        title: Text(selected?.name ?? 'My Track Evo'),
+        title: wide ? Text(selected?.name ?? 'My Track Evo') : null,
         actions: [
           const OnlineIndicator(),
           IconButton(
