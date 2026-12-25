@@ -36,9 +36,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            my_track_evo-windows-x64.zip
-            build/windows/installer/my_track_evo-windows-x64-setup.exe
+          path: my_track_evo-windows-x64.zip
+      # Отдельный артефакт: upload-artifact с несколькими путями сохраняет
+      # вложенные каталоги, и files: artifacts/* не видит exe в подпапке.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: build/windows/installer/my_track_evo-windows-x64-setup.exe
 
   android:
     runs-on: ubuntu-latest
