@@ -32,6 +32,8 @@ class CardImage extends StatefulWidget {
 }
 
 class _CardImageState extends State<CardImage> {
+  static const _maxAttempts = 4;
+
   Uint8List? _bytes;
   bool _failed = false;
   int _attempt = 0;
@@ -86,10 +88,11 @@ class _CardImageState extends State<CardImage> {
         _bytes = bytes;
         _failed = false;
       });
-    }).catchError((Object e) {
+    }).catchError((Object e, StackTrace st) {
       if (_disposed || widget.card.imagePath != path) return;
+      debugPrint('CardImage: не удалось загрузить $path: $e');
       setState(() => _failed = true);
-      if (_attempt < 4) {
+      if (_attempt < _maxAttempts) {
         _attempt++;
         _retry?.cancel();
         _retry = Timer(Duration(seconds: _attempt), () {

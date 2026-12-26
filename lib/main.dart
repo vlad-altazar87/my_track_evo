@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:http/io_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,9 +21,17 @@ import 'state/theme_provider.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (AppConfig.isSupabaseConfigured) {
+    // Таймауты на уровне HTTP-клиента: подключение и простаивающие
+    // соединения не должны висеть бесконечно (актуально для Android).
+    final httpClient = IOClient(
+      HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15)
+        ..idleTimeout = const Duration(seconds: 15),
+    );
     await Supabase.initialize(
       url: AppConfig.supabaseUrl,
       publishableKey: AppConfig.supabaseAnonKey,
+      httpClient: httpClient,
     );
     // «Запомнить меня» снят — сессия не переживает перезапуск приложения.
     final prefs = await SharedPreferences.getInstance();

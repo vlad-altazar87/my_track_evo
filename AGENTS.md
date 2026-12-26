@@ -66,7 +66,12 @@
    из буфера обмена — только на Windows. Перед сохранением картинка
    уменьшается до 1920 px по длинной стороне и пережимается
    (`image_compress_service.dart`, `image` package, в изоляте): JPEG q82,
-   PNG остаётся PNG. Кнопка «В распорядок дня»
+   PNG остаётся PNG. При замене картинки путь в Storage всегда новый
+   (`<uid>/<cardId>_<время>.<ext>`), старый файл удаляется — другие
+   устройства не показывают старую картинку из кэша. Скачивание ограничено
+   таймаутом (15 с, 2 попытки), `CardImage` при ошибке пишет лог, показывает
+   заглушку и делает до 4 повторов — бесконечного спиннера нет.
+   Кнопка «В распорядок дня»
    добавляет карточку на суточную шкалу (см. п. 12). Без картинки — выбор одного из 10 базовых цветов
    (по умолчанию серый, палитра `AppCardColors`).
    Кнопки: «Удалить», «Изменить» (сохранить), «Архив», «Дедлайн»
@@ -103,6 +108,12 @@
     local-first (оптимистично): UI обновляется сразу, картинка пишется в
     кэш и очередь, облако синхронизируется фоном (`_flushPending`), поэтому
     создание карточки с картинкой мгновенное даже на медленной сети.
+    Досылка очереди сначала выгружает картинки, затем разделы и карточки;
+    карточка с ещё не загруженной картинкой ждёт следующего прохода.
+    Все сетевые операции Storage ограничены таймаутами (скачивание/удаление
+    15 с, загрузка 30 с), глобальный HTTP-клиент Supabase (`IOClient`) —
+    `connectionTimeout` и `idleTimeout` 15 с: зависшие на Android сокеты
+    (смена Wi-Fi ↔ мобильная сеть) не блокируют загрузку картинок.
     Индикатор **Online** в AppBar: зелёная лампочка — связь есть,
     красная — нет (пинг `/auth/v1/health` каждые 15 с).
 12. **Распорядок дня**: кнопка в AppBar открывает полноэкранный экран
@@ -142,7 +153,7 @@
 
 ```
 lib/
-  main.dart                 # вход, Supabase.initialize, провайдеры, auth-gate
+  main.dart                 # вход, Supabase.initialize (IOClient с таймаутами), провайдеры, auth-gate
   config.dart               # SUPABASE_URL / SUPABASE_ANON_KEY / GITHUB_REPO
                             # (dart-define или defaultValue; валидация https-URL)
   models/                   # Section, TaskCard (+ CardStatus)
@@ -154,7 +165,7 @@ lib/
                             # настройки оповещений
     backup_service.dart     # экспорт/импорт JSON-бэкапа (Windows)
     notification_service.dart # локальные уведомления (Android/Windows)
-    storage_service.dart    # картинки: upload/download/delete + кэш в памяти и на диске
+    storage_service.dart    # картинки: upload/download/delete с таймаутами + кэш в памяти и на диске (атомарная запись)
     image_compress_service.dart # сжатие/ресайз картинок карточек (image, isolate)
     clipboard_service.dart  # картинка из буфера обмена (pasteboard, Windows)
     local_cache_service.dart # офлайн-кэш: снимок данных + очередь изменений
@@ -168,7 +179,7 @@ lib/
                             # board (3 вида, подсветка поиска),
                             # card_editor (диалог), archive, search,
                             # schedule (распорядок дня), settings, setup
-  widgets/                  # CardImage, ImageViewer, DateChips, CardColorPicker
+  widgets/                  # CardImage (ретраи + заглушка при ошибке), ImageViewer, DateChips, CardColorPicker
 test/                       # модели, валидация конфига, мобильная доска
 supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, storage, RPC, realtime
 supabase/functions/notify/  # Edge Function почтовых оповещений (SMTP)
@@ -194,7 +205,8 @@ supabase/notifications_setup.sql # pg_cron-расписание (заполни�
 
 **RLS обязателен**: каждая таблица фильтрует `user_id = auth.uid()`.
 Никогда не отключайте RLS и не используйте service_role-ключ в клиенте.
-Бакет `card-images` приватный; путь файла `<uid>/<cardId>.<ext>`,
+Бакет `card-images` приватный; путь файла `<uid>/<cardId>.<ext>` (при замене
+картинки — `<uid>/<cardId>_<время>.<ext>`, старый файл удаляется),
 политика storage проверяет первый сегмент пути = uid.
 Удаление аккаунта — только через RPC `delete_account()` (security definer).
 

@@ -4,11 +4,25 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+/// Картинки карточек в Supabase Storage с кэшем в памяти и на диске.
+///
+/// У всех сетевых операций есть таймаут: без него зависшее соединение
+/// (частая ситуация на Android при смене Wi-Fi/мобильной сети) оставляло
+/// виджет картинки со спиннером навсегда.
 class StorageService {
   StorageService(this._client);
 
   final SupabaseClient _client;
   static const bucket = 'card-images';
+
+  /// Таймаут одного скачивания/удаления.
+  static const downloadTimeout = Duration(seconds: 15);
+
+  /// Таймаут загрузки картинки в Storage.
+  static const uploadTimeout = Duration(seconds: 30);
+
+  /// Сколько раз пробуем скачать картинку до передачи ошибки в UI.
+  static const maxDownloadAttempts = 2;
 
   final Map<String, Uint8List> _cache = {};
   final Map<String, Future<Uint8List>> _pending = {};
@@ -35,7 +49,7 @@ class StorageService {
           path,
           bytes,
           fileOptions: const FileOptions(upsert: true),
-        );
+        ).timeout(uploadTimeout);
     storeInCache(path, bytes);
   }
 
@@ -47,27 +61,46 @@ class StorageService {
   }
 
   Future<void> deleteImage(String path) async {
-    await _client.storage.from(bucket).remove([path]);
+    await _client.storage.from(bucket).remove([path]).timeout(downloadTimeout);
     invalidate(path);
   }
 
   Future<void> deleteImages(List<String> paths) async {
     if (paths.isEmpty) return;
-    await _client.storage.from(bucket).remove(paths);
+    await _client.storage.from(bucket).remove(paths).timeout(downloadTimeout);
     for (final p in paths) {
       invalidate(p);
     }
   }
 
   /// Скачивание с кэшем в памяти и на диске; параллельные запросы
-  /// одного пути объединяются в один сетевой вызов.
+  /// одного пути объединяются в один сетевой вызов. Запрос ограничен
+  /// таймаутом (с повтором) — иначе зависший сокет навсегда оставлял
+  /// `_pending[path]` и спиннер в `CardImage`.
   Future<Uint8List> downloadImage(String path) {
     final cached = _cache[path];
     if (cached != null) return Future.value(cached);
     return _pending.putIfAbsent(
       path,
-      () => _load(path).whenComplete(() => _pending.remove(path)),
+      () => _loadWithRetry(path).whenComplete(() => _pending.remove(path)),
     );
+  }
+
+  Future<Uint8List> _loadWithRetry(String path) async {
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var attempt = 1; attempt <= maxDownloadAttempts; attempt++) {
+      try {
+        return await _load(path);
+      } catch (e, st) {
+        lastError = e;
+        lastStack = st;
+        if (attempt < maxDownloadAttempts) {
+          await Future<void>.delayed(Duration(milliseconds: 400 * attempt));
+        }
+      }
+    }
+    Error.throwWithStackTrace(lastError!, lastStack!);
   }
 
   Future<Uint8List> _load(String path) async {
@@ -76,14 +109,24 @@ class StorageService {
       try {
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          _cache[path] = bytes;
-          return bytes;
+          if (bytes.isNotEmpty) {
+            _cache[path] = bytes;
+            return bytes;
+          }
+          // Пустой файл кэша — удаляем и качаем заново.
+          await file.delete();
         }
       } catch (_) {
         // Повреждённый кэш — скачаем заново.
       }
     }
-    final bytes = await _client.storage.from(bucket).download(path);
+    final bytes = await _client.storage
+        .from(bucket)
+        .download(path)
+        .timeout(downloadTimeout);
+    if (bytes.isEmpty) {
+      throw const FormatException('Storage вернул пустую картинку');
+    }
     _cache[path] = bytes;
     _writeDiskCache(path, bytes);
     return bytes;
@@ -133,12 +176,22 @@ class StorageService {
     }
   }
 
+  /// Атомарная запись: сначала во временный файл, потом переименование,
+  /// чтобы при обрыве приложения не остался обрезанный файл кэша.
   void _writeDiskCache(String path, Uint8List bytes) {
     _cacheFile(path).then((file) async {
+      if (file == null) return;
+      final tmp = File(
+        '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
       try {
-        await file?.writeAsBytes(bytes);
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(file.path);
       } catch (_) {
         // Кэш на диске — необязательный.
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
       }
     });
   }

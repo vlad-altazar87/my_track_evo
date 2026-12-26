@@ -463,22 +463,37 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Загружает в Storage картинки из офлайн-очереди. Элемент очереди
+  /// снимается, только если за время загрузки его не заменили новой версией.
+  Future<void> _flushPendingImages() async {
+    for (final e in _snapshot.pendingImages.entries.toList()) {
+      final version = _imageQueueVersion[e.key];
+      final bytes = await _cache.readPendingImage(e.value);
+      if (bytes != null) {
+        await storage.uploadImageToPath(e.key, bytes);
+      } else {
+        // Файл очереди пропал — загрузить нечем, иначе задача навсегда
+        // заблокирует досылку карточек.
+        debugPrint('Очередь картинок: файл для ${e.key} не найден');
+      }
+      // Если за время загрузки картинку заменили/удалили — не трогаем
+      // новую очередь, она уйдёт следующим проходом.
+      if (_imageQueueVersion[e.key] == version) {
+        _snapshot.pendingImages.remove(e.key);
+        _imageQueueVersion.remove(e.key);
+        if (bytes != null) await _cache.removePendingImage(e.value);
+      }
+    }
+  }
+
   Future<bool> _flushPendingOnce() async {
     if (!_snapshot.hasPending) return true;
     try {
-      for (final e in _snapshot.pendingImages.entries.toList()) {
-        final version = _imageQueueVersion[e.key];
-        final bytes = await _cache.readPendingImage(e.value);
-        if (bytes != null) {
-          await storage.uploadImageToPath(e.key, bytes);
-        }
-        // Если за время загрузки картинку заменили/удалили — не трогаем
-        // новую очередь, она уйдёт следующим проходом.
-        if (_imageQueueVersion[e.key] == version) {
-          _snapshot.pendingImages.remove(e.key);
-          _imageQueueVersion.remove(e.key);
-          await _cache.removePendingImage(e.value);
-        }
+      await _flushPendingImages();
+      // Пока грузились картинки, в очередь могла добавиться новая — дожимаем,
+      // чтобы не отправить карточку со ссылкой на ещё не загруженный файл.
+      if (_snapshot.pendingImages.isNotEmpty) {
+        await _flushPendingImages();
       }
       for (final s in sections
           .where((s) => _snapshot.dirtySections.contains(s.id))
@@ -493,9 +508,16 @@ class AppState extends ChangeNotifier {
           rethrow;
         }
       }
-      final pendingCards = [...cards, ...archivedCards]
+      final dirtyCards = [...cards, ...archivedCards]
           .where((c) => _snapshot.dirtyCards.contains(c.id))
           .toList();
+      final pendingCards = dirtyCards
+          .where((c) =>
+              c.imagePath == null ||
+              !_snapshot.pendingImages.containsKey(c.imagePath))
+          .toList();
+      // Карточка с ещё не загруженной картинкой уйдёт следующим проходом.
+      if (pendingCards.length < dirtyCards.length) _flushAgain = true;
       for (final c in pendingCards) {
         _snapshot.dirtyCards.remove(c.id);
         try {
@@ -747,7 +769,12 @@ class AppState extends ChangeNotifier {
     }
     if (imageBytes != null) {
       final oldPath = updated.imagePath;
-      final path = '$uid/${card.id}.$imageExtension';
+      // При замене картинки путь всегда новый: иначе другие устройства
+      // видят тот же путь и продолжают показывать старую картинку из кэша.
+      final suffix = oldPath == null
+          ? ''
+          : '_${DateTime.now().millisecondsSinceEpoch}';
+      final path = '$uid/${card.id}$suffix.$imageExtension';
       if (oldPath != null && oldPath != path) {
         await _cancelPendingImage(oldPath);
         storage.invalidate(oldPath);
