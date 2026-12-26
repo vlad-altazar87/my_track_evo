@@ -120,4 +120,66 @@ void main() {
       expect(storage.cachedBytes('u1/c1.png'), null);
     });
   });
+
+  group('StorageService.readStreamWithStallTimeout', () {
+    test('медленный, но живой поток собирается целиком', () async {
+      final controller = StreamController<Uint8List>();
+      final future = StorageService.readStreamWithStallTimeout(
+        controller.stream,
+        const Duration(milliseconds: 100),
+      );
+      controller.add(Uint8List.fromList([1, 2]));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      controller.add(Uint8List.fromList([3]));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await controller.close();
+      // Общая длительность больше таймаута простоя — спасает сброс на чанк.
+      expect(await future, Uint8List.fromList([1, 2, 3]));
+    });
+
+    test('простой после первых байтов обрывает загрузку', () async {
+      final controller = StreamController<Uint8List>();
+      final future = StorageService.readStreamWithStallTimeout(
+        controller.stream,
+        const Duration(milliseconds: 50),
+      );
+      controller.add(Uint8List.fromList([1]));
+      await expectLater(future, throwsA(isA<TimeoutException>()));
+      expect(controller.hasListener, false);
+    });
+
+    test('зависшее подключение без первых байтов обрывается', () async {
+      final controller = StreamController<Uint8List>();
+      final future = StorageService.readStreamWithStallTimeout(
+        controller.stream,
+        const Duration(milliseconds: 50),
+      );
+      await expectLater(future, throwsA(isA<TimeoutException>()));
+      expect(controller.hasListener, false);
+    });
+
+    test('ошибка потока проходит без подмены и классифицируется', () async {
+      final controller = StreamController<Uint8List>();
+      final future = StorageService.readStreamWithStallTimeout(
+        controller.stream,
+        const Duration(milliseconds: 100),
+      );
+      controller.addError(
+        const StorageException('Object not found', statusCode: '404'),
+      );
+      await expectLater(future, throwsA(isA<StorageException>()));
+      Object? caught;
+      try {
+        await future;
+      } catch (e) {
+        caught = e;
+      }
+      final failure = StorageFailure.classify(
+        caught!,
+        operation: 'download',
+        path: 'u1/c1.png',
+      );
+      expect(failure.kind, StorageErrorKind.notFound);
+    });
+  });
 }

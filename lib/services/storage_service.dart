@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -171,14 +172,19 @@ class StorageService extends ChangeNotifier {
   final SupabaseClient _client;
   static const bucket = 'card-images';
 
-  /// Таймаут одного скачивания/удаления.
+  /// Таймаут простоя скачивания: столько ждём очередную порцию байтов.
+  /// Сбрасывается на каждый полученный чанк, поэтому медленная, но живая
+  /// сеть не обрывает загрузку большой картинки; зависший сокет — обрывает.
+  /// Также используется как таймаут удаления.
   static const downloadTimeout = Duration(seconds: 15);
 
   /// Таймаут загрузки картинки в Storage.
   static const uploadTimeout = Duration(seconds: 30);
 
-  /// Общий таймаут одной загрузки картинки (включая чтение кэша и повторы).
-  static const totalLoadTimeout = Duration(seconds: 35);
+  /// Общий предел одной загрузки картинки (включая чтение кэша и повторы).
+  /// Большой файл на медленной сети может качаться дольше таймаута простоя
+  /// чанка — предел защищает только от бесконечных попыток.
+  static const totalLoadTimeout = Duration(seconds: 120);
 
   /// Таймаут операций с дисковым кэшем.
   static const diskTimeout = Duration(seconds: 5);
@@ -459,11 +465,21 @@ class StorageService extends ChangeNotifier {
     for (final path in paths) {
       _cancelAutoRetry(path);
       _autoRetries.remove(path);
-      // Ошибку не убираем: интерфейс не мигает спиннером до ответа.
-      unawaited(downloadImage(path, force: true, silentRetry: true)
-          .then<void>((_) {})
-          .catchError((Object _) {}));
     }
+    // По очереди: каждый повтор получает весь канал, а не долю от
+    // параллельной пачки (на мобильной сети это решает исход загрузки).
+    unawaited(() async {
+      for (final path in paths) {
+        if (_disposed) return;
+        if (_cache.containsKey(path) || !_errors.containsKey(path)) continue;
+        // Ошибку не убираем: интерфейс не мигает спиннером до ответа.
+        try {
+          await downloadImage(path, force: true, silentRetry: true);
+        } catch (_) {
+          // Ошибка уже сохранена в _errors и показана в CardImage.
+        }
+      }
+    }());
   }
 
   /// Ручной повтор по кнопке «Повторить»: сбрасывает кэш и ошибку,
@@ -536,10 +552,10 @@ class StorageService extends ChangeNotifier {
       }
     }
     final sw = Stopwatch()..start();
-    final bytes = await _client.storage
-        .from(bucket)
-        .download(path)
-        .timeout(downloadTimeout);
+    final bytes = await readStreamWithStallTimeout(
+      _client.storage.from(bucket).downloadStream(path),
+      downloadTimeout,
+    );
     if (bytes.isEmpty) {
       throw StorageFailure(
         kind: StorageErrorKind.invalidImage,
@@ -564,8 +580,59 @@ class StorageService extends ChangeNotifier {
 
   /// Скачивает байты файла как есть, без проверки целостности и без
   /// записи в кэш — для диагностики битых картинок.
-  Future<Uint8List> downloadRaw(String path) =>
-      _client.storage.from(bucket).download(path).timeout(downloadTimeout);
+  Future<Uint8List> downloadRaw(String path) => readStreamWithStallTimeout(
+        _client.storage.from(bucket).downloadStream(path),
+        downloadTimeout,
+      );
+
+  /// Собирает поток байтов, сбрасывая таймаут простоя на каждый чанк.
+  /// Первый чанк ждём не дольше [stallTimeout] (подключение и заголовки);
+  /// если данные перестали идти — обрываем запрос с [TimeoutException].
+  /// Ошибки потока (например, StorageException с кодом 403/404) проходят
+  /// как есть, чтобы классификация сбоя не менялась.
+  static Future<Uint8List> readStreamWithStallTimeout(
+    Stream<Uint8List> stream,
+    Duration stallTimeout,
+  ) {
+    final completer = Completer<Uint8List>();
+    final builder = BytesBuilder(copy: false);
+    Timer? stall;
+    late StreamSubscription<Uint8List> sub;
+    void arm() {
+      stall?.cancel();
+      stall = Timer(stallTimeout, () {
+        unawaited(sub.cancel());
+        if (!completer.isCompleted) {
+          completer.completeError(TimeoutException(
+            'Нет данных от хранилища ${stallTimeout.inSeconds} с '
+            '(получено ${builder.length} байт)',
+            stallTimeout,
+          ));
+        }
+      });
+    }
+
+    sub = stream.listen(
+      (chunk) {
+        builder.add(chunk);
+        arm();
+      },
+      onError: (Object e, StackTrace st) {
+        stall?.cancel();
+        if (!completer.isCompleted) completer.completeError(e, st);
+      },
+      onDone: () {
+        stall?.cancel();
+        if (!completer.isCompleted) completer.complete(builder.toBytes());
+      },
+      cancelOnError: true,
+    );
+    arm();
+    return completer.future.whenComplete(() {
+      stall?.cancel();
+      unawaited(sub.cancel());
+    });
+  }
 
   /// Фоновая загрузка картинок в кэш (после старта/синхронизации),
   /// чтобы виджеты показывали их мгновенно. Ошибки уже сохранены в
@@ -578,7 +645,9 @@ class StorageService extends ChangeNotifier {
             !_errors.containsKey(p))
         .toList();
     if (queue.isEmpty) return;
-    const workers = 4;
+    // На медленной мобильной сети четыре потока делят канал так, что
+    // крупные файлы не успевают в общий предел; двух достаточно.
+    const workers = 2;
     var i = 0;
     Future<void> worker() async {
       while (i < queue.length) {

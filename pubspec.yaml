@@ -1,7 +1,7 @@
 name: my_track_evo
 description: "My Track Evo — кроссплатформенный трекер задач (Windows + Android) с облачной базой Supabase."
 publish_to: "none"
-version: 1.4.5+12
+version: 1.4.6+13
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
