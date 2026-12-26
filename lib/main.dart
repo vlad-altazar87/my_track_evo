@@ -56,7 +56,9 @@ class MyTrackEvoApp extends StatelessWidget {
           Provider<DataService>(
               create: (_) => DataService(Supabase.instance.client)),
           Provider<StorageService>(
-              create: (_) => StorageService(Supabase.instance.client)),
+            create: (_) => StorageService(Supabase.instance.client),
+            dispose: (_, storage) => storage.dispose(),
+          ),
           ChangeNotifierProxyProvider<DataService, AppState>(
             create: (context) => AppState(
               context.read<DataService>(),

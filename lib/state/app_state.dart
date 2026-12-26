@@ -327,6 +327,7 @@ class AppState extends ChangeNotifier {
       }
       _setOnline(true);
       _persist();
+      _precacheImages();
       notifyListeners();
     } catch (_) {
       _setOnline(false);
@@ -377,6 +378,8 @@ class AppState extends ChangeNotifier {
     _syncing = true;
     try {
       _subscribeRealtime();
+      // Возврат из фона/появление сети — пробуем догрузить картинки.
+      storage.retryFailedNetworks();
       await _flushPending();
       await refresh();
     } finally {
@@ -416,12 +419,18 @@ class AppState extends ChangeNotifier {
   }
 
   void _setOnline(bool value) {
+    final wasOnline = online;
     if (online == value) return;
     online = value;
+    if (value && !wasOnline) {
+      // Связь восстановилась — перезапускаем картинки, не дошедшие ранее.
+      storage.retryFailedNetworks();
+    }
     notifyListeners();
   }
 
   bool _isNetworkError(Object e) {
+    if (e is StorageFailure) return e.isNetwork;
     if (e is SocketException ||
         e is TimeoutException ||
         e is http.ClientException) {
@@ -463,37 +472,90 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Загружает в Storage картинки из офлайн-очереди. Элемент очереди
-  /// снимается, только если за время загрузки его не заменили новой версией.
-  Future<void> _flushPendingImages() async {
+  /// Загружает в Storage картинки из офлайн-очереди. Каждый элемент
+  /// обрабатывается независимо: ошибка одной картинки не блокирует
+  /// остальные. Возвращает true, если были сетевые сбои.
+  Future<bool> _flushPendingImages() async {
+    var hadNetworkError = false;
     for (final e in _snapshot.pendingImages.entries.toList()) {
-      final version = _imageQueueVersion[e.key];
-      final bytes = await _cache.readPendingImage(e.value);
-      if (bytes != null) {
-        await storage.uploadImageToPath(e.key, bytes);
-      } else {
-        // Файл очереди пропал — загрузить нечем, иначе задача навсегда
-        // заблокирует досылку карточек.
-        debugPrint('Очередь картинок: файл для ${e.key} не найден');
-      }
-      // Если за время загрузки картинку заменили/удалили — не трогаем
-      // новую очередь, она уйдёт следующим проходом.
-      if (_imageQueueVersion[e.key] == version) {
-        _snapshot.pendingImages.remove(e.key);
-        _imageQueueVersion.remove(e.key);
-        if (bytes != null) await _cache.removePendingImage(e.value);
+      final path = e.key;
+      final file = e.value;
+      final version = _imageQueueVersion[path];
+      try {
+        final bytes = await _cache.readPendingImage(file);
+        if (bytes == null) {
+          debugPrint('Очередь картинок: файл для $path не найден — '
+              'карточка останется без картинки');
+          if (_imageQueueVersion[path] == version) {
+            _snapshot.pendingImages.remove(path);
+            _imageQueueVersion.remove(path);
+            _clearMissingImagePath(path);
+          }
+          continue;
+        }
+        if (!StorageService.isValidCardImageBytes(bytes)) {
+          debugPrint('Очередь картинок: повреждённые байты для $path '
+              '(${bytes.length} байт) — пропускаю');
+          if (_imageQueueVersion[path] == version) {
+            _snapshot.pendingImages.remove(path);
+            _imageQueueVersion.remove(path);
+            await _cache.removePendingImage(file);
+            _clearMissingImagePath(path);
+          }
+          continue;
+        }
+        await storage.uploadImageToPath(path, bytes);
+        // Если за время загрузки картинку заменили/удалили — не трогаем
+        // новую очередь, она уйдёт следующим проходом.
+        if (_imageQueueVersion[path] == version) {
+          _snapshot.pendingImages.remove(path);
+          _imageQueueVersion.remove(path);
+          await _cache.removePendingImage(file);
+        }
+      } catch (e) {
+        final failure =
+            StorageFailure.classify(e, operation: 'upload', path: path);
+        debugPrint('Очередь картинок: не удалось загрузить $path: $failure');
+        if (failure.isNetwork) {
+          hadNetworkError = true;
+        }
+        // Запись остаётся в очереди (карточка не уходит с битой ссылкой),
+        // но остальные картинки всё равно пробуем.
       }
     }
+    return hadNetworkError;
+  }
+
+  /// Если файл очереди потерян или повреждён, карточка не должна уйти
+  /// в облако со ссылкой на несуществующую картинку — очищаем путь.
+  void _clearMissingImagePath(String path) {
+    var changed = false;
+    for (final list in [cards, archivedCards]) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].imagePath == path) {
+          final fixed = list[i].copyWith(clearImage: true);
+          list[i] = fixed;
+          _snapshot.dirtyCards.add(fixed.id);
+          changed = true;
+        }
+      }
+    }
+    storage.invalidate(path);
+    if (changed) notifyListeners();
   }
 
   Future<bool> _flushPendingOnce() async {
     if (!_snapshot.hasPending) return true;
     try {
-      await _flushPendingImages();
-      // Пока грузились картинки, в очередь могла добавиться новая — дожимаем,
-      // чтобы не отправить карточку со ссылкой на ещё не загруженный файл.
-      if (_snapshot.pendingImages.isNotEmpty) {
-        await _flushPendingImages();
+      final attempted = _snapshot.pendingImages.keys.toSet();
+      var imageNetworkError = await _flushPendingImages();
+      // Пока грузились картинки, в очередь могла добавиться новая — дожимаем
+      // один раз; уже неотправленные не крутим в цикле.
+      final newlyQueued = _snapshot.pendingImages.keys
+          .any((p) => !attempted.contains(p));
+      if (newlyQueued) {
+        imageNetworkError =
+            await _flushPendingImages() || imageNetworkError;
       }
       for (final s in sections
           .where((s) => _snapshot.dirtySections.contains(s.id))
@@ -516,8 +578,8 @@ class AppState extends ChangeNotifier {
               c.imagePath == null ||
               !_snapshot.pendingImages.containsKey(c.imagePath))
           .toList();
-      // Карточка с ещё не загруженной картинкой уйдёт следующим проходом.
-      if (pendingCards.length < dirtyCards.length) _flushAgain = true;
+      // Карточка с ещё не загруженной картинкой остаётся в dirtyCards и
+      // уйдёт следующим проходом синхронизации.
       for (final c in pendingCards) {
         _snapshot.dirtyCards.remove(c.id);
         try {
@@ -541,11 +603,12 @@ class AppState extends ChangeNotifier {
         await _data.upsertNotificationSettings(notificationSettings);
         _settingsDirty = false;
       }
-      _setOnline(true);
+      _setOnline(!imageNetworkError);
       _persist();
       return true;
-    } catch (_) {
-      _setOnline(false);
+    } catch (e) {
+      debugPrint('Синхронизация: ошибка отправки очереди: $e');
+      if (_isNetworkError(e)) _setOnline(false);
       return false;
     }
   }

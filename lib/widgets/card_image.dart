@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,11 +9,10 @@ import '../theme/app_themes.dart';
 
 /// Картинка карточки из Supabase Storage либо цветная заглушка.
 ///
-/// Загрузка привязана к пути и не перезапускается при перестроении
-/// виджета; при ошибке (например, сеть ещё не готова при старте
-/// приложения) повторяется автоматически — иначе картинка не появлялась
-/// до переключения режима отображения. Кэш в памяти отдаётся мгновенно,
-/// декодирование ограничивается размером виджета — важно для Android.
+/// Состояние загрузки общее для всех виджетов одной карточки и хранится в
+/// [StorageService]: спиннер показывается только пока идёт первая загрузка
+/// (с общим таймаутом), при ошибке — заглушка с кнопкой «Повторить», а при
+/// восстановлении связи картинка догружается сама.
 class CardImage extends StatefulWidget {
   const CardImage({
     super.key,
@@ -32,92 +30,87 @@ class CardImage extends StatefulWidget {
 }
 
 class _CardImageState extends State<CardImage> {
-  static const _maxAttempts = 4;
+  static const _maxDecodeRetries = 2;
 
-  Uint8List? _bytes;
-  bool _failed = false;
-  int _attempt = 0;
-  Timer? _retry;
-  bool _disposed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  /// Байты, декодирование которых уже завершилось ошибкой (чтобы не
+  /// запускать повторное скачивание бесконечно).
+  Uint8List? _badDecodeBytes;
+  String? _decodeFailedPath;
+  int _decodeFailures = 0;
 
   @override
   void didUpdateWidget(covariant CardImage old) {
     super.didUpdateWidget(old);
     if (old.card.imagePath != widget.card.imagePath) {
-      _retry?.cancel();
-      _attempt = 0;
-      _bytes = null;
-      _failed = false;
-      _load();
-      return;
-    }
-    // Кэш мог наполниться фоновой загрузкой после нашей неудачи.
-    if (_bytes == null) {
-      final path = widget.card.imagePath;
-      if (path != null) {
-        final cached = context.read<StorageService>().cachedBytes(path);
-        if (cached != null) {
-          setState(() {
-            _bytes = cached;
-            _failed = false;
-          });
-        }
-      }
+      _badDecodeBytes = null;
+      _decodeFailedPath = null;
+      _decodeFailures = 0;
     }
   }
 
-  void _load() {
+  void _startLoad() {
     final path = widget.card.imagePath;
     if (path == null) return;
+    // Состояние загрузки хранится в StorageService и обновляет все
+    // CardImage этого пути; здесь достаточно инициировать запрос.
     final storage = context.read<StorageService>();
-    final cached = storage.cachedBytes(path);
-    if (cached != null) {
-      _bytes = cached;
-      _failed = false;
-      return;
-    }
-    storage.downloadImage(path).then((bytes) {
-      if (_disposed || widget.card.imagePath != path) return;
-      setState(() {
-        _bytes = bytes;
-        _failed = false;
-      });
-    }).catchError((Object e, StackTrace st) {
-      if (_disposed || widget.card.imagePath != path) return;
-      debugPrint('CardImage: не удалось загрузить $path: $e');
-      setState(() => _failed = true);
-      if (_attempt < _maxAttempts) {
-        _attempt++;
-        _retry?.cancel();
-        _retry = Timer(Duration(seconds: _attempt), () {
-          if (!_disposed) _load();
-        });
-      }
-    });
+    storage.ensureLoaded(path);
   }
 
-  @override
-  void dispose() {
-    _disposed = true;
-    _retry?.cancel();
-    super.dispose();
+  void _onDecodeError(Uint8List bytes) {
+    final path = widget.card.imagePath;
+    if (path == null || identical(_badDecodeBytes, bytes)) return;
+    _badDecodeBytes = bytes;
+    if (_decodeFailedPath != path) {
+      _decodeFailedPath = path;
+      _decodeFailures = 0;
+    }
+    if (_decodeFailures >= _maxDecodeRetries) {
+      debugPrint('CardImage: повторные ошибки декодирования $path');
+      return;
+    }
+    _decodeFailures++;
+    final storage = context.read<StorageService>();
+    // Декодирование происходит во время build — кэш чистим после кадра.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      debugPrint('CardImage: ошибка декодирования $path — сбрасываю кэш');
+      storage.retryAfterDecodeError(path, bytes);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final card = widget.card;
-    if (card.imagePath == null) return _placeholder(context);
-    final bytes = _bytes;
-    if (bytes != null) return _image(context, bytes);
-    if (_failed) return _placeholder(context);
+    final path = card.imagePath;
+    if (path == null) return _placeholder(context);
+    final storage = context.read<StorageService>();
+    return ListenableBuilder(
+      listenable: storage,
+      builder: (context, _) {
+        final bytes = storage.cachedBytes(path);
+        if (bytes != null) {
+          if (!identical(bytes, _badDecodeBytes)) {
+            _decodeFailures = 0;
+            _decodeFailedPath = null;
+          }
+          return _image(context, bytes);
+        }
+        final error = storage.errorOf(path);
+        if (error != null) return _errorPlaceholder(context, path, error);
+        if (storage.isLoading(path)) return _loading(context);
+        // Ещё не начинали загрузку (например, виджет пересоздан).
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _startLoad();
+        });
+        return _loading(context);
+      },
+    );
+  }
+
+  Widget _loading(BuildContext context) {
     return Container(
-      color: AppCardColors.of(card.color).withValues(alpha: 0.25),
+      color: AppCardColors.of(widget.card.color).withValues(alpha: 0.25),
       child: const Center(
         child: SizedBox(
           width: 22,
@@ -143,7 +136,10 @@ class _CardImageState extends State<CardImage> {
           width: double.infinity,
           height: double.infinity,
           cacheWidth: cacheWidth,
-          errorBuilder: (_, __, ___) => _placeholder(context),
+          errorBuilder: (_, __, ___) {
+            _onDecodeError(bytes);
+            return _placeholder(context);
+          },
         );
       },
     );
@@ -155,6 +151,69 @@ class _CardImageState extends State<CardImage> {
       );
     }
     return image;
+  }
+
+  /// Заглушка ошибки: понятная причина и кнопка повтора. На маленьких
+  /// превью (список, плитка, редактор) — компактная иконка обновления.
+  Widget _errorPlaceholder(
+    BuildContext context,
+    String path,
+    StorageFailure error,
+  ) {
+    final card = widget.card;
+    final color = AppCardColors.of(card.color);
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      color: color.withValues(alpha: 0.28),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(4),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact =
+              constraints.maxWidth < 160 || constraints.maxHeight < 140;
+          final retry = IconButton(
+            tooltip: 'Повторить загрузку',
+            onPressed: () {
+              context.read<StorageService>().retryImage(path);
+            },
+            icon: Icon(Icons.refresh, size: compact ? 18 : 20),
+            color: scheme.onSurface,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            visualDensity: VisualDensity.compact,
+          );
+          if (compact) return retry;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.image_not_supported_outlined,
+                  size: 28, color: color),
+              const SizedBox(height: 4),
+              Text(
+                card.title.isEmpty ? 'Не удалось загрузить' : card.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                error.userMessage,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: Theme.of(context)
+                    .textTheme
+                    .labelSmall
+                    ?.copyWith(color: scheme.error),
+              ),
+              retry,
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Widget _placeholder(BuildContext context) {
