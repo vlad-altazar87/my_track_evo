@@ -562,6 +562,11 @@ class StorageService extends ChangeNotifier {
     return bytes;
   }
 
+  /// Скачивает байты файла как есть, без проверки целостности и без
+  /// записи в кэш — для диагностики битых картинок.
+  Future<Uint8List> downloadRaw(String path) =>
+      _client.storage.from(bucket).download(path).timeout(downloadTimeout);
+
   /// Фоновая загрузка картинок в кэш (после старта/синхронизации),
   /// чтобы виджеты показывали их мгновенно. Ошибки уже сохранены в
   /// сервисе и показываются заглушкой с кнопкой повтора.

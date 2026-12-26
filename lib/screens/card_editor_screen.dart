@@ -129,17 +129,32 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     final bytes = await file.readAsBytes();
     if (!mounted) return;
     final ext = (file.extension ?? 'png').toLowerCase();
+    await _setNewImage(bytes, ext);
+  }
+
+  /// Сжимает картинку сразу при выборе (сохранение и синхронизация уходят
+  /// быстрее) и принимает только целые JPEG/PNG — битый файл не должен
+  /// попасть в облако под чужим расширением.
+  Future<void> _setNewImage(Uint8List bytes, String ext) async {
     setState(() => _busy = true);
-    // Уменьшаем и сжимаем картинку сразу при выборе — сохранение и
-    // синхронизация уходят заметно быстрее.
-    final compressed = await compressCardImage(bytes, extension: ext);
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _newImage = compressed.bytes;
-      _newImageExt = compressed.extension;
-      _imageRemoved = false;
-    });
+    try {
+      final compressed = await compressCardImage(bytes, extension: ext);
+      if (!StorageService.isValidCardImageBytes(compressed.bytes)) {
+        throw const FormatException('файл не является целой картинкой JPEG/PNG');
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _newImage = compressed.bytes;
+        _newImageExt = compressed.extension;
+        _imageRemoved = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось добавить картинку: $e')));
+    }
   }
 
   /// Открывает картинку в полноэкранном просмотре (Windows и Android).
@@ -171,15 +186,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
       );
       return;
     }
-    setState(() => _busy = true);
-    final compressed = await compressCardImage(bytes, extension: 'png');
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _newImage = compressed.bytes;
-      _newImageExt = compressed.extension;
-      _imageRemoved = false;
-    });
+    await _setNewImage(bytes, 'png');
   }
 
   Future<void> _run(Future<void> Function() action) async {

@@ -66,7 +66,15 @@
    из буфера обмена — только на Windows. Перед сохранением картинка
    уменьшается до 1920 px по длинной стороне и пережимается
    (`image_compress_service.dart`, `image` package, в изоляте): JPEG q82,
-   PNG остаётся PNG. При замене картинки путь в Storage всегда новый
+   PNG остаётся PNG. BMP из буфера обмена Windows всегда конвертируется
+   в PNG (даже если пережатие не выигрывает по размеру); нечитаемый BMP
+   отклоняется с ошибкой. Редактор принимает только целые JPEG/PNG
+   (проверка после сжатия) — битый файл не попадает в облако под чужим
+   расширением. В настройках кнопка «Проверить картинки»
+   (`image_diagnostics_service.dart`) скачивает файлы всех карточек
+   (доска + архив, 4 потока, сначала кэш памяти) и показывает отчёт с причиной
+   по каждой проблемной карточке (BMP под чужим расширением, обрезанный
+   файл, 403/404/сеть). При замене картинки путь в Storage всегда новый
    (`<uid>/<cardId>_<время>.<ext>`), старый файл удаляется — другие
    устройства не показывают старую картинку из кэша. Скачивание ограничено
    общим таймаутом 35 с (и таймаутами 5 с на операции с дисковым кэшем),
@@ -179,7 +187,8 @@ lib/
     backup_service.dart     # экспорт/импорт JSON-бэкапа (Windows)
     notification_service.dart # локальные уведомления (Android/Windows)
     storage_service.dart    # картинки: общее состояние/ошибки (ChangeNotifier), upload/download/delete с таймаутами, проверка JPEG/PNG, кэш в памяти и на диске (атомарная запись), автоповторы
-    image_compress_service.dart # сжатие/ресайз картинок карточек (image, isolate)
+    image_compress_service.dart # сжатие/ресайз картинок карточек (image, isolate), определение формата по сигнатуре, BMP→PNG
+    image_diagnostics_service.dart # «Проверить картинки»: отчёт о битых файлах в Storage по каждой карточке
     clipboard_service.dart  # картинка из буфера обмена (pasteboard, Windows)
     local_cache_service.dart # офлайн-кэш: снимок данных + очередь изменений
     update_service.dart     # GitHub Releases: проверка, скачивание, установка
@@ -193,7 +202,7 @@ lib/
                             # card_editor (диалог), archive, search,
                             # schedule (распорядок дня), settings, setup
   widgets/                  # CardImage (состояние из StorageService, заглушка с «Повторить»), ImageViewer, DateChips, CardColorPicker
-test/                       # модели, валидация конфига, мобильная доска, StorageService (валидация картинок, ошибки, кэш)
+test/                       # модели, валидация конфига, мобильная доска, StorageService (валидация картинок, ошибки, кэш), сжатие/BMP, диагностика картинок
 supabase/schema.sql         # ВСЯ схема БД: таблицы, RLS, storage, RPC, realtime
 supabase/functions/notify/  # Edge Function почтовых оповещений (SMTP)
 supabase/notifications_setup.sql # pg_cron-расписание (заполнить вручную)

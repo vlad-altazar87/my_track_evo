@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/auth_service.dart';
 import '../services/backup_service.dart';
+import '../services/image_diagnostics_service.dart';
 import '../services/storage_service.dart';
 import '../models/notification_settings.dart';
 import '../services/update_service.dart';
@@ -27,6 +28,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _updates = UpdateService();
   bool _checkingUpdate = false;
   bool _backupBusy = false;
+  bool _imagesBusy = false;
+  String _imagesProgress = '';
   String _version = '';
 
   static const _remindOptions = [5, 10, 15, 30, 60, 120, 180, 1440];
@@ -206,6 +209,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SnackBar(content: Text('Не удалось импортировать: $e')));
     } finally {
       if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  // ---------- Проверка картинок ----------
+
+  Future<void> _checkImages() async {
+    final state = context.read<AppState>();
+    final storage = context.read<StorageService>();
+    setState(() {
+      _imagesBusy = true;
+      _imagesProgress = '';
+    });
+    try {
+      final report = await ImageDiagnosticsService(storage).check(
+        [...state.cards, ...state.archivedCards],
+        onProgress: (done, total) {
+          if (mounted) setState(() => _imagesProgress = '$done / $total');
+        },
+      );
+      if (!mounted) return;
+      final problems = report.where((r) => !r.isOk).toList();
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Проверка картинок'),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Картинок проверено: ${report.length}. '
+                      'Без проблем: ${report.length - problems.length}. '
+                      'С проблемами: ${problems.length}.'),
+                  if (problems.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    for (final r in problems)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              r.card.title.isEmpty
+                                  ? 'Без названия'
+                                  : r.card.title,
+                              style: Theme.of(ctx).textTheme.titleSmall,
+                            ),
+                            Text(
+                              r.problem ?? 'Неизвестная проблема',
+                              style: Theme.of(ctx)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                      color:
+                                          Theme.of(ctx).colorScheme.error),
+                            ),
+                            Text(
+                              r.card.imagePath ?? '',
+                              style: Theme.of(ctx).textTheme.labelSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Чтобы починить картинку, откройте карточку и '
+                      'добавьте картинку заново (из файла или буфера обмена).',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Закрыть')),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Не удалось проверить картинки: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _imagesBusy = false;
+          _imagesProgress = '';
+        });
+      }
     }
   }
 
@@ -465,6 +563,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ],
+          const SizedBox(height: 16),
+          Text('Картинки', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.image_search_outlined),
+              title: const Text('Проверить картинки'),
+              subtitle: Text(_imagesBusy
+                  ? 'Проверка… $_imagesProgress'
+                  : 'Найдёт битые файлы в хранилище и покажет причину '
+                      'по каждой карточке'),
+              trailing: _imagesBusy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : null,
+              onTap: _imagesBusy ? null : _checkImages,
+            ),
+          ),
           const SizedBox(height: 16),
           Text('Приложение', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
