@@ -1,7 +1,7 @@
 name: my_track_evo
 description: "My Track Evo — кроссплатформенный трекер задач (Windows + Android) с облачной базой Supabase."
 publish_to: "none"
-version: 1.4.1+8
+version: 1.4.2+9
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -24,6 +24,7 @@ dependencies:
   flutter_local_notifications: ^23.2.0
   timezone: ^0.11.0
   cupertino_icons: ^1.0.8
+  image: ^4.14.0
 
 dev_dependencies:
   flutter_test:

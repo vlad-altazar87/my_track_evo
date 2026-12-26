@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../models/task_card.dart';
 import '../services/clipboard_service.dart';
+import '../services/image_compress_service.dart';
 import '../services/storage_service.dart';
 import '../state/app_state.dart';
 import '../widgets/card_image.dart';
@@ -128,9 +129,15 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     final bytes = await file.readAsBytes();
     if (!mounted) return;
     final ext = (file.extension ?? 'png').toLowerCase();
+    setState(() => _busy = true);
+    // Уменьшаем и сжимаем картинку сразу при выборе — сохранение и
+    // синхронизация уходят заметно быстрее.
+    final compressed = await compressCardImage(bytes, extension: ext);
+    if (!mounted) return;
     setState(() {
-      _newImage = bytes;
-      _newImageExt = ext == 'jpeg' ? 'jpg' : ext;
+      _busy = false;
+      _newImage = compressed.bytes;
+      _newImageExt = compressed.extension;
       _imageRemoved = false;
     });
   }
@@ -164,9 +171,13 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
       );
       return;
     }
+    setState(() => _busy = true);
+    final compressed = await compressCardImage(bytes, extension: 'png');
+    if (!mounted) return;
     setState(() {
-      _newImage = bytes;
-      _newImageExt = 'png';
+      _busy = false;
+      _newImage = compressed.bytes;
+      _newImageExt = compressed.extension;
       _imageRemoved = false;
     });
   }

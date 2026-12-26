@@ -59,6 +59,10 @@ class AppState extends ChangeNotifier {
   Timer? _highlightTimer;
   bool _disposed = false;
   bool _syncing = false;
+  Future<void>? _flushRunning;
+  bool _flushAgain = false;
+  int _imageQueueSeq = 0;
+  final Map<String, int> _imageQueueVersion = {};
   CacheSnapshot _snapshot = CacheSnapshot();
 
   String? get _uid {
@@ -432,30 +436,76 @@ class AppState extends ChangeNotifier {
         msg.contains('clientexception');
   }
 
-  /// Досылка офлайн-изменений: картинки, затем разделы (FK), карточки,
-  /// потом удаления. При ошибке остаётся в очереди до следующей попытки.
-  Future<void> _flushPending() async {
-    if (!_snapshot.hasPending) return;
+  /// Досылка офлайн-очереди: картинки, затем разделы (FK), карточки,
+  /// потом удаления. При ошибке всё остаётся в очереди до следующей попытки.
+  /// Если вызов пришёл во время уже идущей досылки — после неё очередь
+  /// прогоняется ещё раз, чтобы не потерять изменения.
+  Future<void> _flushPending() {
+    final running = _flushRunning;
+    if (running != null) {
+      _flushAgain = true;
+      return running;
+    }
+    final future = _runFlush();
+    _flushRunning = future;
+    return future;
+  }
+
+  Future<void> _runFlush() async {
+    try {
+      do {
+        _flushAgain = false;
+        final ok = await _flushPendingOnce();
+        if (!ok) break;
+      } while (_flushAgain && _snapshot.hasPending);
+    } finally {
+      _flushRunning = null;
+    }
+  }
+
+  Future<bool> _flushPendingOnce() async {
+    if (!_snapshot.hasPending) return true;
     try {
       for (final e in _snapshot.pendingImages.entries.toList()) {
+        final version = _imageQueueVersion[e.key];
         final bytes = await _cache.readPendingImage(e.value);
         if (bytes != null) {
           await storage.uploadImageToPath(e.key, bytes);
         }
-        await _cache.removePendingImage(e.value);
-        _snapshot.pendingImages.remove(e.key);
+        // Если за время загрузки картинку заменили/удалили — не трогаем
+        // новую очередь, она уйдёт следующим проходом.
+        if (_imageQueueVersion[e.key] == version) {
+          _snapshot.pendingImages.remove(e.key);
+          _imageQueueVersion.remove(e.key);
+          await _cache.removePendingImage(e.value);
+        }
       }
       for (final s in sections
           .where((s) => _snapshot.dirtySections.contains(s.id))
           .toList()) {
-        await _data.upsertSection(s);
         _snapshot.dirtySections.remove(s.id);
+        try {
+          await _data.upsertSection(s);
+        } catch (_) {
+          if (sections.any((o) => o.id == s.id)) {
+            _snapshot.dirtySections.add(s.id);
+          }
+          rethrow;
+        }
       }
-      for (final c in [...cards, ...archivedCards]
+      final pendingCards = [...cards, ...archivedCards]
           .where((c) => _snapshot.dirtyCards.contains(c.id))
-          .toList()) {
-        await _data.upsertCard(c);
+          .toList();
+      for (final c in pendingCards) {
         _snapshot.dirtyCards.remove(c.id);
+        try {
+          await _data.upsertCard(c);
+        } catch (_) {
+          if ([...cards, ...archivedCards].any((o) => o.id == c.id)) {
+            _snapshot.dirtyCards.add(c.id);
+          }
+          rethrow;
+        }
       }
       for (final id in _snapshot.deletedCards.toList()) {
         await _data.deleteCard(id);
@@ -471,8 +521,10 @@ class AppState extends ChangeNotifier {
       }
       _setOnline(true);
       _persist();
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
@@ -496,14 +548,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Картинка, добавленная без сети: кэш + очередь загрузки в Storage.
+  /// Картинка, сохраняемая локально: сразу в кэш (память + диск) и в
+  /// очередь загрузки в Storage. Карточка видна сразу, даже без сети.
   Future<void> _queueImage(String path, Uint8List bytes) async {
     storage.storeInCache(path, bytes);
     final uid = _uid;
     if (uid != null) {
       final file = await _cache.savePendingImage(uid, path, bytes);
-      if (file != null) _snapshot.pendingImages[path] = file;
+      if (file != null) {
+        _snapshot.pendingImages[path] = file;
+        _imageQueueVersion[path] = ++_imageQueueSeq;
+      }
     }
+  }
+
+  /// Убирает картинку из очереди на загрузку (если она ещё не ушла в Storage).
+  Future<void> _cancelPendingImage(String path) async {
+    final file = _snapshot.pendingImages.remove(path);
+    _imageQueueVersion.remove(path);
+    if (file != null) await _cache.removePendingImage(file);
+  }
+
+  /// Удаление картинки из Storage в фоне: ошибка сети не должна блокировать
+  /// сохранение карточки (лишний файл в бакете не критичен).
+  void _deleteRemoteImage(String path) {
+    unawaited(storage.deleteImage(path).catchError((_) {}));
   }
 
   // ---------- Разделы ----------
@@ -574,18 +643,34 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteSection(String id) async {
+    final affected = [...cards, ...archivedCards]
+        .where((c) => c.sectionId == id)
+        .toList();
     try {
       await _data.deleteSection(id);
       _setOnline(true);
+      _snapshot.dirtySections.remove(id);
+      _snapshot.deletedSections.remove(id);
+      for (final c in affected) {
+        _snapshot.dirtyCards.remove(c.id);
+        _snapshot.deletedCards.remove(c.id);
+        if (c.imagePath != null) {
+          await _cancelPendingImage(c.imagePath!);
+          storage.invalidate(c.imagePath!);
+        }
+      }
     } catch (e) {
       if (!_isNetworkError(e)) rethrow;
       _setOnline(false);
       _snapshot.deletedSections.add(id);
       _snapshot.dirtySections.remove(id);
-      for (final c in [...cards, ...archivedCards]
-          .where((c) => c.sectionId == id)) {
+      for (final c in affected) {
         _snapshot.deletedCards.add(c.id);
         _snapshot.dirtyCards.remove(c.id);
+        if (c.imagePath != null) {
+          await _cancelPendingImage(c.imagePath!);
+          storage.invalidate(c.imagePath!);
+        }
       }
     }
     sections.removeWhere((s) => s.id == id);
@@ -610,63 +695,38 @@ class AppState extends ChangeNotifier {
     DateTime? deadline,
   }) async {
     final position = cardsOf(sectionId, status: status).length.toDouble();
-    TaskCard card;
-    try {
-      card = await _data.createCard(
-        sectionId: sectionId,
-        title: title,
-        description: description,
-        status: status,
-        color: color,
-        position: position,
-        scheduleStart: scheduleStart,
-        scheduleEnd: scheduleEnd,
-        deadline: deadline,
-      );
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      final now = DateTime.now().toUtc();
-      card = TaskCard(
-        id: _newUuid(),
-        sectionId: sectionId,
-        userId: _uid ?? '',
-        title: title,
-        description: description,
-        status: status,
-        color: color,
-        imagePath: null,
-        createdAt: now,
-        startedAt: status == CardStatus.doing ? now : null,
-        doneAt: status == CardStatus.done ? now : null,
-        archivedAt: null,
-        position: position,
-        scheduleStart: scheduleStart,
-        scheduleEnd: scheduleEnd,
-        deadline: deadline,
-      );
-      _snapshot.dirtyCards.add(card.id);
-    }
+    final now = DateTime.now().toUtc();
+    final id = _newUuid();
+    final uid = _uid ?? '';
+    var card = TaskCard(
+      id: id,
+      sectionId: sectionId,
+      userId: uid,
+      title: title,
+      description: description,
+      status: status,
+      color: color,
+      imagePath: null,
+      createdAt: now,
+      startedAt: status == CardStatus.doing ? now : null,
+      doneAt: status == CardStatus.done ? now : null,
+      archivedAt: null,
+      position: position,
+      scheduleStart: scheduleStart,
+      scheduleEnd: scheduleEnd,
+      deadline: deadline,
+    );
     if (imageBytes != null) {
-      final path = '${_uid ?? card.userId}/${card.id}.$imageExtension';
-      try {
-        await storage.uploadImageToPath(path, imageBytes);
-        card = card.copyWith(imagePath: path);
-        if (!_snapshot.dirtyCards.contains(card.id)) {
-          card = await _data.updateCard(card);
-        }
-        _setOnline(true);
-      } catch (e) {
-        if (!_isNetworkError(e)) rethrow;
-        _setOnline(false);
-        await _queueImage(path, imageBytes);
-        card = card.copyWith(imagePath: path);
-        _snapshot.dirtyCards.add(card.id);
-      }
+      final path = '$uid/$id.$imageExtension';
+      await _queueImage(path, imageBytes);
+      card = card.copyWith(imagePath: path);
     }
+    _snapshot.dirtyCards.add(card.id);
+    // Local-first: карточка сразу появляется на доске, а вставка в облако
+    // и загрузка картинки идут фоном (очередь с повторами при обрыве сети).
     _replaceCard(card);
     _persist();
+    unawaited(_flushPending());
     return card;
   }
 
@@ -677,39 +737,30 @@ class AppState extends ChangeNotifier {
     bool removeImage = false,
   }) async {
     var updated = card;
+    final uid = _uid ?? card.userId;
     if (removeImage && card.imagePath != null) {
-      try {
-        await storage.deleteImage(card.imagePath!);
-      } catch (e) {
-        if (!_isNetworkError(e)) rethrow;
-        _setOnline(false);
-      }
+      final oldPath = card.imagePath!;
+      await _cancelPendingImage(oldPath);
+      storage.invalidate(oldPath);
+      _deleteRemoteImage(oldPath);
       updated = updated.copyWith(clearImage: true);
     }
     if (imageBytes != null) {
-      final path = '${_uid ?? card.userId}/${card.id}.$imageExtension';
-      try {
-        await storage.uploadImageToPath(path, imageBytes);
-        updated = updated.copyWith(imagePath: path);
-        _setOnline(true);
-      } catch (e) {
-        if (!_isNetworkError(e)) rethrow;
-        _setOnline(false);
-        await _queueImage(path, imageBytes);
-        updated = updated.copyWith(imagePath: path);
-        _snapshot.dirtyCards.add(card.id);
+      final oldPath = updated.imagePath;
+      final path = '$uid/${card.id}.$imageExtension';
+      if (oldPath != null && oldPath != path) {
+        await _cancelPendingImage(oldPath);
+        storage.invalidate(oldPath);
+        _deleteRemoteImage(oldPath);
       }
+      await _queueImage(path, imageBytes);
+      updated = updated.copyWith(imagePath: path);
     }
-    try {
-      updated = await _data.updateCard(updated);
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      _snapshot.dirtyCards.add(updated.id);
-    }
+    _snapshot.dirtyCards.add(updated.id);
+    // Применяем локально сразу, синхронизация — фоном.
     _replaceCard(updated);
     _persist();
+    unawaited(_flushPending());
   }
 
   Future<void> moveCard(TaskCard card, CardStatus status) async {
@@ -749,17 +800,6 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    try {
-      final updated = await _data.updateCard(moved);
-      await _data.updateCardPositions(renumbered);
-      target[i] = updated;
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      _snapshot.dirtyCards.add(moved.id);
-      _snapshot.dirtyCards.addAll(renumbered.keys);
-    }
     for (final c in target) {
       final k = cards.indexWhere((o) => o.id == c.id);
       if (k >= 0) {
@@ -768,63 +808,47 @@ class AppState extends ChangeNotifier {
         cards.add(c);
       }
     }
+    _snapshot.dirtyCards.add(moved.id);
+    _snapshot.dirtyCards.addAll(renumbered.keys);
     notifyListeners();
     _persist();
+    unawaited(_flushPending());
   }
 
   Future<void> archiveCard(TaskCard card) async {
     final updated = card.copyWith(archivedAt: DateTime.now().toUtc());
-    try {
-      await _data.updateCard(updated);
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      _snapshot.dirtyCards.add(card.id);
-    }
     cards.removeWhere((c) => c.id == card.id);
     archivedCards.removeWhere((c) => c.id == card.id);
     archivedCards.insert(0, updated);
+    _snapshot.dirtyCards.add(card.id);
     notifyListeners();
     _persist();
+    unawaited(_flushPending());
   }
 
   Future<void> restoreCard(TaskCard card) async {
     final updated = card.copyWith(clearArchivedAt: true);
-    try {
-      await _data.updateCard(updated);
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      _snapshot.dirtyCards.add(card.id);
-    }
     archivedCards.removeWhere((c) => c.id == card.id);
+    _snapshot.dirtyCards.add(card.id);
     _replaceCard(updated);
     _persist();
+    unawaited(_flushPending());
   }
 
   Future<void> deleteCard(TaskCard card) async {
-    if (card.imagePath != null) {
-      try {
-        await storage.deleteImage(card.imagePath!);
-      } catch (_) {
-        // Картинка могла быть уже удалена — не блокируем удаление карточки.
-      }
-    }
-    try {
-      await _data.deleteCard(card.id);
-      _setOnline(true);
-    } catch (e) {
-      if (!_isNetworkError(e)) rethrow;
-      _setOnline(false);
-      _snapshot.deletedCards.add(card.id);
-      _snapshot.dirtyCards.remove(card.id);
+    final path = card.imagePath;
+    if (path != null) {
+      await _cancelPendingImage(path);
+      storage.invalidate(path);
+      _deleteRemoteImage(path);
     }
     cards.removeWhere((c) => c.id == card.id);
     archivedCards.removeWhere((c) => c.id == card.id);
+    _snapshot.dirtyCards.remove(card.id);
+    _snapshot.deletedCards.add(card.id);
     notifyListeners();
     _persist();
+    unawaited(_flushPending());
   }
 
   /// Распорядок дня: начало/конец в минутах от полуночи, null — убрать.
