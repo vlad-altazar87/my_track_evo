@@ -276,4 +276,8 @@ flutter build apk --release
   Android — JDK 17 и Android SDK (platform-tools, platforms;android-37, build-tools).
 - Android: compileSdk 37, minSdk ≥ 24 и core library desugaring
   (`desugar_jdk_libs`) — требование flutter_local_notifications;
-  в манифесте POST_NOTIFICATIONS, SCHEDULE_EXACT_ALARM, RECEIVE_BOOT_COMPLETED.
+  в манифесте POST_NOTIFICATIONS, SCHEDULE_EXACT_ALARM, RECEIVE_BOOT_COMPLETED,
+  а также receiver'ы плагина `ScheduledNotificationReceiver`,
+  `ScheduledNotificationBootReceiver` и `ActionBroadcastReceiver` — без них
+  `zonedSchedule()` не даёт ошибки, но уведомления молча не показываются;
+  иконка `@mipmap/ic_launcher` закреплена в `res/raw/keep.xml` от R8.

@@ -27,6 +27,7 @@ class NotificationService {
   bool _ready = false;
   Timer? _debounce;
   bool _rescheduling = false;
+  bool _reschedulePending = false;
 
   static const _deadlineChannel = AndroidNotificationChannel(
     'deadlines',
@@ -81,7 +82,13 @@ class NotificationService {
 
   /// Перепланирует все уведомления по текущим карточкам и настройкам.
   Future<void> reschedule() async {
-    if (!_ready || _rescheduling) return;
+    if (!_ready) return;
+    // Перепланирование уже идёт — запоминаем, что после него нужно
+    // перепланировать ещё раз по самому свежему состоянию.
+    if (_rescheduling) {
+      _reschedulePending = true;
+      return;
+    }
     _rescheduling = true;
     try {
       await _plugin.cancelAll();
@@ -133,6 +140,10 @@ class NotificationService {
       debugPrint('NotificationService.reschedule: $e');
     } finally {
       _rescheduling = false;
+      if (_reschedulePending) {
+        _reschedulePending = false;
+        unawaited(reschedule());
+      }
     }
   }
 
