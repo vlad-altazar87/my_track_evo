@@ -14,7 +14,6 @@ import '../models/section.dart';
 import '../models/task_card.dart';
 import '../services/data_service.dart';
 import '../services/local_cache_service.dart';
-import '../services/storage_service.dart';
 
 enum BoardView { list, extended, tiles }
 
@@ -25,11 +24,10 @@ enum BoardView { list, extended, tiles }
 /// локально и помечаются «грязными»; при появлении связи они
 /// отправляются в базу (upsert), удаления — tombstone-очередью.
 class AppState extends ChangeNotifier {
-  AppState(this._data, this.storage, {LocalCacheService? cache})
+  AppState(this._data, {LocalCacheService? cache})
       : _cache = cache ?? LocalCacheService();
 
   final DataService _data;
-  final StorageService storage;
   final LocalCacheService _cache;
 
   List<Section> sections = [];
@@ -61,8 +59,6 @@ class AppState extends ChangeNotifier {
   bool _syncing = false;
   Future<void>? _flushRunning;
   bool _flushAgain = false;
-  int _imageQueueSeq = 0;
-  final Map<String, int> _imageQueueVersion = {};
   CacheSnapshot _snapshot = CacheSnapshot();
 
   String? get _uid {
@@ -132,7 +128,6 @@ class AppState extends ChangeNotifier {
     }
     loading = false;
     notifyListeners();
-    _precacheImages();
     // Часовой пояс устройства мог смениться — серверу он нужен
     // для расчёта времени распорядка дня в письмах.
     final offset = DateTime.now().timeZoneOffset.inMinutes;
@@ -159,16 +154,6 @@ class AppState extends ChangeNotifier {
       await prefs.setString(
           'notification_settings', jsonEncode(notificationSettings.toMap()));
     } catch (_) {}
-  }
-
-  /// Прогрев кэша картинок после загрузки данных, чтобы доска
-  /// показывала их сразу, без ожидания запроса каждым виджетом.
-  void _precacheImages() {
-    final paths = [...cards, ...archivedCards]
-        .map((c) => c.imagePath)
-        .whereType<String>()
-        .toSet();
-    unawaited(storage.precacheImages(paths));
   }
 
   void reset() {
@@ -210,23 +195,12 @@ class AppState extends ChangeNotifier {
   // ---------- Импорт резервной копии ----------
 
   /// Восстановление из бэкапа: разделы и карточки upsert-ятся по id
-  /// (существующие обновляются, новые добавляются, ничего не удаляется),
-  /// картинки загружаются в Storage. При обрыве сети изменения
-  /// остаются в офлайн-очереди.
+  /// (существующие обновляются, новые добавляются, ничего не удаляется).
+  /// При обрыве сети изменения остаются в офлайн-очереди.
   Future<void> importBackup({
     required List<Section> importSections,
     required List<TaskCard> importCards,
-    required Map<String, Uint8List> images,
   }) async {
-    for (final entry in images.entries) {
-      try {
-        await storage.uploadImageToPath(entry.key, entry.value);
-      } catch (e) {
-        if (!_isNetworkError(e)) rethrow;
-        _setOnline(false);
-        await _queueImage(entry.key, entry.value);
-      }
-    }
     for (final section in importSections) {
       try {
         await _data.upsertSection(section);
@@ -255,7 +229,6 @@ class AppState extends ChangeNotifier {
     }
     _persist();
     await refresh();
-    _precacheImages();
   }
 
   /// Изменения с других устройств приходят через Supabase Realtime.
@@ -327,7 +300,6 @@ class AppState extends ChangeNotifier {
       }
       _setOnline(true);
       _persist();
-      _precacheImages();
       notifyListeners();
     } catch (_) {
       _setOnline(false);
@@ -378,8 +350,6 @@ class AppState extends ChangeNotifier {
     _syncing = true;
     try {
       _subscribeRealtime();
-      // Возврат из фона/появление сети — пробуем догрузить картинки.
-      storage.retryFailedNetworks();
       await _flushPending();
       await refresh();
     } finally {
@@ -419,18 +389,12 @@ class AppState extends ChangeNotifier {
   }
 
   void _setOnline(bool value) {
-    final wasOnline = online;
     if (online == value) return;
     online = value;
-    if (value && !wasOnline) {
-      // Связь восстановилась — перезапускаем картинки, не дошедшие ранее.
-      storage.retryFailedNetworks();
-    }
     notifyListeners();
   }
 
   bool _isNetworkError(Object e) {
-    if (e is StorageFailure) return e.isNetwork;
     if (e is SocketException ||
         e is TimeoutException ||
         e is http.ClientException) {
@@ -445,8 +409,7 @@ class AppState extends ChangeNotifier {
         msg.contains('clientexception');
   }
 
-  /// Досылка офлайн-очереди: картинки, затем разделы (FK), карточки,
-  /// потом удаления. При ошибке всё остаётся в очереди до следующей попытки.
+  /// Досылка офлайн-очереди: разделы (FK), карточки, потом удаления. При ошибке всё остаётся в очереди до следующей попытки.
   /// Если вызов пришёл во время уже идущей досылки — после неё очередь
   /// прогоняется ещё раз, чтобы не потерять изменения.
   Future<void> _flushPending() {
@@ -472,91 +435,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Загружает в Storage картинки из офлайн-очереди. Каждый элемент
-  /// обрабатывается независимо: ошибка одной картинки не блокирует
-  /// остальные. Возвращает true, если были сетевые сбои.
-  Future<bool> _flushPendingImages() async {
-    var hadNetworkError = false;
-    for (final e in _snapshot.pendingImages.entries.toList()) {
-      final path = e.key;
-      final file = e.value;
-      final version = _imageQueueVersion[path];
-      try {
-        final bytes = await _cache.readPendingImage(file);
-        if (bytes == null) {
-          debugPrint('Очередь картинок: файл для $path не найден — '
-              'карточка останется без картинки');
-          if (_imageQueueVersion[path] == version) {
-            _snapshot.pendingImages.remove(path);
-            _imageQueueVersion.remove(path);
-            _clearMissingImagePath(path);
-          }
-          continue;
-        }
-        if (!StorageService.isValidCardImageBytes(bytes)) {
-          debugPrint('Очередь картинок: повреждённые байты для $path '
-              '(${bytes.length} байт) — пропускаю');
-          if (_imageQueueVersion[path] == version) {
-            _snapshot.pendingImages.remove(path);
-            _imageQueueVersion.remove(path);
-            await _cache.removePendingImage(file);
-            _clearMissingImagePath(path);
-          }
-          continue;
-        }
-        await storage.uploadImageToPath(path, bytes);
-        // Если за время загрузки картинку заменили/удалили — не трогаем
-        // новую очередь, она уйдёт следующим проходом.
-        if (_imageQueueVersion[path] == version) {
-          _snapshot.pendingImages.remove(path);
-          _imageQueueVersion.remove(path);
-          await _cache.removePendingImage(file);
-        }
-      } catch (e) {
-        final failure =
-            StorageFailure.classify(e, operation: 'upload', path: path);
-        debugPrint('Очередь картинок: не удалось загрузить $path: $failure');
-        if (failure.isNetwork) {
-          hadNetworkError = true;
-        }
-        // Запись остаётся в очереди (карточка не уходит с битой ссылкой),
-        // но остальные картинки всё равно пробуем.
-      }
-    }
-    return hadNetworkError;
-  }
-
-  /// Если файл очереди потерян или повреждён, карточка не должна уйти
-  /// в облако со ссылкой на несуществующую картинку — очищаем путь.
-  void _clearMissingImagePath(String path) {
-    var changed = false;
-    for (final list in [cards, archivedCards]) {
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].imagePath == path) {
-          final fixed = list[i].copyWith(clearImage: true);
-          list[i] = fixed;
-          _snapshot.dirtyCards.add(fixed.id);
-          changed = true;
-        }
-      }
-    }
-    storage.invalidate(path);
-    if (changed) notifyListeners();
-  }
-
   Future<bool> _flushPendingOnce() async {
     if (!_snapshot.hasPending) return true;
     try {
-      final attempted = _snapshot.pendingImages.keys.toSet();
-      var imageNetworkError = await _flushPendingImages();
-      // Пока грузились картинки, в очередь могла добавиться новая — дожимаем
-      // один раз; уже неотправленные не крутим в цикле.
-      final newlyQueued = _snapshot.pendingImages.keys
-          .any((p) => !attempted.contains(p));
-      if (newlyQueued) {
-        imageNetworkError =
-            await _flushPendingImages() || imageNetworkError;
-      }
       for (final s in sections
           .where((s) => _snapshot.dirtySections.contains(s.id))
           .toList()) {
@@ -573,14 +454,7 @@ class AppState extends ChangeNotifier {
       final dirtyCards = [...cards, ...archivedCards]
           .where((c) => _snapshot.dirtyCards.contains(c.id))
           .toList();
-      final pendingCards = dirtyCards
-          .where((c) =>
-              c.imagePath == null ||
-              !_snapshot.pendingImages.containsKey(c.imagePath))
-          .toList();
-      // Карточка с ещё не загруженной картинкой остаётся в dirtyCards и
-      // уйдёт следующим проходом синхронизации.
-      for (final c in pendingCards) {
+      for (final c in dirtyCards) {
         _snapshot.dirtyCards.remove(c.id);
         try {
           await _data.upsertCard(c);
@@ -603,7 +477,7 @@ class AppState extends ChangeNotifier {
         await _data.upsertNotificationSettings(notificationSettings);
         _settingsDirty = false;
       }
-      _setOnline(!imageNetworkError);
+      _setOnline(true);
       _persist();
       return true;
     } catch (e) {
@@ -631,33 +505,6 @@ class AppState extends ChangeNotifier {
       cards.add(card);
     }
     notifyListeners();
-  }
-
-  /// Картинка, сохраняемая локально: сразу в кэш (память + диск) и в
-  /// очередь загрузки в Storage. Карточка видна сразу, даже без сети.
-  Future<void> _queueImage(String path, Uint8List bytes) async {
-    storage.storeInCache(path, bytes);
-    final uid = _uid;
-    if (uid != null) {
-      final file = await _cache.savePendingImage(uid, path, bytes);
-      if (file != null) {
-        _snapshot.pendingImages[path] = file;
-        _imageQueueVersion[path] = ++_imageQueueSeq;
-      }
-    }
-  }
-
-  /// Убирает картинку из очереди на загрузку (если она ещё не ушла в Storage).
-  Future<void> _cancelPendingImage(String path) async {
-    final file = _snapshot.pendingImages.remove(path);
-    _imageQueueVersion.remove(path);
-    if (file != null) await _cache.removePendingImage(file);
-  }
-
-  /// Удаление картинки из Storage в фоне: ошибка сети не должна блокировать
-  /// сохранение карточки (лишний файл в бакете не критичен).
-  void _deleteRemoteImage(String path) {
-    unawaited(storage.deleteImage(path).catchError((_) {}));
   }
 
   // ---------- Разделы ----------
@@ -739,10 +586,6 @@ class AppState extends ChangeNotifier {
       for (final c in affected) {
         _snapshot.dirtyCards.remove(c.id);
         _snapshot.deletedCards.remove(c.id);
-        if (c.imagePath != null) {
-          await _cancelPendingImage(c.imagePath!);
-          storage.invalidate(c.imagePath!);
-        }
       }
     } catch (e) {
       if (!_isNetworkError(e)) rethrow;
@@ -752,10 +595,6 @@ class AppState extends ChangeNotifier {
       for (final c in affected) {
         _snapshot.deletedCards.add(c.id);
         _snapshot.dirtyCards.remove(c.id);
-        if (c.imagePath != null) {
-          await _cancelPendingImage(c.imagePath!);
-          storage.invalidate(c.imagePath!);
-        }
       }
     }
     sections.removeWhere((s) => s.id == id);
@@ -773,8 +612,6 @@ class AppState extends ChangeNotifier {
     required String description,
     required CardStatus status,
     required String color,
-    Uint8List? imageBytes,
-    String imageExtension = 'png',
     int? scheduleStart,
     int? scheduleEnd,
     DateTime? deadline,
@@ -783,7 +620,7 @@ class AppState extends ChangeNotifier {
     final now = DateTime.now().toUtc();
     final id = _newUuid();
     final uid = _uid ?? '';
-    var card = TaskCard(
+    final card = TaskCard(
       id: id,
       sectionId: sectionId,
       userId: uid,
@@ -791,7 +628,6 @@ class AppState extends ChangeNotifier {
       description: description,
       status: status,
       color: color,
-      imagePath: null,
       createdAt: now,
       startedAt: status == CardStatus.doing ? now : null,
       doneAt: status == CardStatus.done ? now : null,
@@ -801,54 +637,19 @@ class AppState extends ChangeNotifier {
       scheduleEnd: scheduleEnd,
       deadline: deadline,
     );
-    if (imageBytes != null) {
-      final path = '$uid/$id.$imageExtension';
-      await _queueImage(path, imageBytes);
-      card = card.copyWith(imagePath: path);
-    }
     _snapshot.dirtyCards.add(card.id);
     // Local-first: карточка сразу появляется на доске, а вставка в облако
-    // и загрузка картинки идут фоном (очередь с повторами при обрыве сети).
+    // идёт фоном (очередь с повторами при обрыве сети).
     _replaceCard(card);
     _persist();
     unawaited(_flushPending());
     return card;
   }
 
-  Future<void> saveCard(
-    TaskCard card, {
-    Uint8List? imageBytes,
-    String imageExtension = 'png',
-    bool removeImage = false,
-  }) async {
-    var updated = card;
-    final uid = _uid ?? card.userId;
-    if (removeImage && card.imagePath != null) {
-      final oldPath = card.imagePath!;
-      await _cancelPendingImage(oldPath);
-      storage.invalidate(oldPath);
-      _deleteRemoteImage(oldPath);
-      updated = updated.copyWith(clearImage: true);
-    }
-    if (imageBytes != null) {
-      final oldPath = updated.imagePath;
-      // При замене картинки путь всегда новый: иначе другие устройства
-      // видят тот же путь и продолжают показывать старую картинку из кэша.
-      final suffix = oldPath == null
-          ? ''
-          : '_${DateTime.now().millisecondsSinceEpoch}';
-      final path = '$uid/${card.id}$suffix.$imageExtension';
-      if (oldPath != null && oldPath != path) {
-        await _cancelPendingImage(oldPath);
-        storage.invalidate(oldPath);
-        _deleteRemoteImage(oldPath);
-      }
-      await _queueImage(path, imageBytes);
-      updated = updated.copyWith(imagePath: path);
-    }
-    _snapshot.dirtyCards.add(updated.id);
+  Future<void> saveCard(TaskCard card) async {
+    _snapshot.dirtyCards.add(card.id);
     // Применяем локально сразу, синхронизация — фоном.
-    _replaceCard(updated);
+    _replaceCard(card);
     _persist();
     unawaited(_flushPending());
   }
@@ -926,12 +727,6 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteCard(TaskCard card) async {
-    final path = card.imagePath;
-    if (path != null) {
-      await _cancelPendingImage(path);
-      storage.invalidate(path);
-      _deleteRemoteImage(path);
-    }
     cards.removeWhere((c) => c.id == card.id);
     archivedCards.removeWhere((c) => c.id == card.id);
     _snapshot.dirtyCards.remove(card.id);

@@ -30,7 +30,6 @@ class TaskCard {
     required this.description,
     required this.status,
     required this.color,
-    required this.imagePath,
     required this.createdAt,
     required this.startedAt,
     required this.doneAt,
@@ -50,9 +49,6 @@ class TaskCard {
 
   /// Имя одного из 10 базовых цветов (см. AppCardColors).
   final String color;
-
-  /// Путь к картинке в бакете Supabase Storage, null если картинки нет.
-  final String? imagePath;
 
   final DateTime createdAt;
   final DateTime? startedAt;
@@ -78,7 +74,6 @@ class TaskCard {
         description: map['description'] as String? ?? '',
         status: CardStatusX.fromDb(map['status'] as String? ?? 'todo'),
         color: map['color'] as String? ?? 'grey',
-        imagePath: map['image_path'] as String?,
         createdAt: DateTime.parse(map['created_at'] as String),
         startedAt: map['started_at'] == null
             ? null
@@ -105,7 +100,6 @@ class TaskCard {
         'description': description,
         'status': status.dbValue,
         'color': color,
-        'image_path': imagePath,
         'position': position,
         'created_at': createdAt.toUtc().toIso8601String(),
         'started_at': startedAt?.toUtc().toIso8601String(),
@@ -122,8 +116,6 @@ class TaskCard {
     String? description,
     CardStatus? status,
     String? color,
-    String? imagePath,
-    bool clearImage = false,
     DateTime? startedAt,
     bool clearStartedAt = false,
     DateTime? doneAt,
@@ -146,7 +138,6 @@ class TaskCard {
         description: description ?? this.description,
         status: status ?? this.status,
         color: color ?? this.color,
-        imagePath: clearImage ? null : (imagePath ?? this.imagePath),
         createdAt: createdAt,
         startedAt:
             clearStartedAt ? null : (startedAt ?? this.startedAt),

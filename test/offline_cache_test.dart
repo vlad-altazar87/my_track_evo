@@ -12,7 +12,6 @@ void main() {
     'description': '',
     'status': 'todo',
     'color': 'grey',
-    'image_path': null,
     'created_at': '2026-12-25T10:00:00Z',
     'started_at': null,
     'done_at': null,
@@ -73,7 +72,6 @@ void main() {
         cards: [TaskCard.fromMap(cardMap)],
         dirtyCards: {'c1'},
         deletedSections: {'s-old'},
-        pendingImages: {'u1/c1.png': '/tmp/c1.png'},
       );
       expect(snap.hasPending, true);
       final restored = CacheSnapshot.fromJson(snap.toJson());
@@ -81,7 +79,6 @@ void main() {
       expect(restored.cards.single.scheduleStart, 540);
       expect(restored.dirtyCards, {'c1'});
       expect(restored.deletedSections, {'s-old'});
-      expect(restored.pendingImages['u1/c1.png'], '/tmp/c1.png');
       restored.clearPending();
       expect(restored.hasPending, false);
     });

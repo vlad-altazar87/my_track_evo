@@ -10,10 +10,9 @@ String formatDate(DateTime d) {
 
 /// Отметки карточки: «Создана», «Начата», «Сделана», «В архиве».
 class DateChips extends StatelessWidget {
-  const DateChips({super.key, required this.card, this.compact = false});
+  const DateChips({super.key, required this.card});
 
   final TaskCard card;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -45,9 +44,7 @@ class DateChips extends StatelessWidget {
     return Wrap(
       spacing: 6,
       runSpacing: 4,
-      children: compact
-          ? [chips.first, if (deadlineChip != null) deadlineChip]
-          : [...chips, if (deadlineChip != null) deadlineChip],
+      children: [...chips, if (deadlineChip != null) deadlineChip],
     );
   }
 

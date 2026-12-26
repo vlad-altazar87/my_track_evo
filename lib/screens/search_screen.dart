@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../models/task_card.dart';
 import '../state/app_state.dart';
-import '../widgets/card_image.dart';
+import '../theme/app_themes.dart';
 
 /// Поиск карточек по всем разделам, включая архивы.
 /// Клик по результату переходит к карточке на доске или в архиве
@@ -113,8 +113,9 @@ class _SearchScreenState extends State<SearchScreen> {
                                   child: SizedBox(
                                     width: 48,
                                     height: 48,
-                                    child:
-                                        CardImage(card: card, showTitle: false),
+                                    child: ColoredBox(
+                                      color: AppCardColors.of(card.color),
+                                    ),
                                   ),
                                 ),
                                 title: Text(

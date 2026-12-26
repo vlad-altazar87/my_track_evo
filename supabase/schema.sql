@@ -49,7 +49,6 @@ create table if not exists public.cards (
   description text not null default '',
   status text not null default 'todo' check (status in ('todo', 'doing', 'done')),
   color text not null default 'grey',
-  image_path text,
   position double precision not null default 0,
   created_at timestamptz not null default now(),
   started_at timestamptz,
@@ -69,6 +68,10 @@ alter table public.cards add column if not exists schedule_end integer;
 
 -- Дедлайн карточки (UTC); null — не задан.
 alter table public.cards add column if not exists deadline timestamptz;
+
+-- Отказ от картинок: пути к файлам Storage больше не хранятся.
+-- Для баз, созданных до отказа от картинок.
+alter table public.cards drop column if exists image_path;
 
 -- ---------- Настройки оповещений (дедлайны и распорядок дня) ----------
 create table if not exists public.notification_settings (
@@ -128,22 +131,7 @@ drop policy if exists "notification_log_own" on public.notification_log;
 create policy "notification_log_own" on public.notification_log
   for select using (user_id = auth.uid());
 
--- ---------- Хранилище картинок ----------
-insert into storage.buckets (id, name, public)
-values ('card-images', 'card-images', false)
-on conflict (id) do nothing;
-
-drop policy if exists "card_images_own" on storage.objects;
-create policy "card_images_own" on storage.objects
-  for all using (
-    bucket_id = 'card-images' and (storage.foldername(name))[1] = auth.uid()::text
-  ) with check (
-    bucket_id = 'card-images' and (storage.foldername(name))[1] = auth.uid()::text
-  );
-
 -- ---------- Удаление профиля (кнопка в настройках) ----------
--- Картинки клиент удаляет через Storage API ДО вызова этой функции:
--- Supabase запрещает прямой SQL-delete из storage.objects.
 create or replace function public.delete_account()
 returns void
 language plpgsql

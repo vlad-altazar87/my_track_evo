@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/section.dart';
 import '../state/app_state.dart';
-import '../widgets/card_image.dart';
+import '../theme/app_themes.dart';
 import '../widgets/date_chips.dart';
 import 'card_editor_screen.dart';
 
@@ -41,7 +41,9 @@ class ArchiveScreen extends StatelessWidget {
                             child: SizedBox(
                               width: 64,
                               height: 64,
-                              child: CardImage(card: card, showTitle: false),
+                              child: ColoredBox(
+                                color: AppCardColors.of(card.color),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 12),

@@ -5,7 +5,6 @@ import '../models/section.dart';
 import '../models/task_card.dart';
 import '../state/app_state.dart';
 import '../theme/app_themes.dart';
-import '../widgets/card_image.dart';
 import '../widgets/date_chips.dart';
 import 'archive_screen.dart';
 import 'card_editor_screen.dart';
@@ -436,7 +435,7 @@ class _CardDropTarget extends StatelessWidget {
   }
 }
 
-/// Карточка в расширенном виде: текст слева, картинка целиком справа.
+/// Карточка в расширенном виде: название, описание и отметки.
 class _BoardCard extends StatelessWidget {
   const _BoardCard({required this.card});
 
@@ -486,25 +485,10 @@ class _BoardCard extends StatelessWidget {
                           ),
                         ],
                         const SizedBox(height: 8),
-                        DateChips(card: card, compact: card.imagePath != null),
+                        DateChips(card: card),
                       ],
                     ),
                   ),
-                  if (card.imagePath != null) ...[
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 96,
-                      height: 96,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: CardImage(
-                          card: card,
-                          fit: BoxFit.contain,
-                          showTitle: false,
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -668,17 +652,10 @@ Widget _listBody(
             child: Card(
             margin: const EdgeInsets.only(bottom: 4),
             child: ListTile(
-              leading: card.imagePath != null
-                  ? SizedBox(
-                      width: 40,
-                      height: 40,
-                      child: ClipOval(
-                          child: CardImage(card: card, showTitle: false)),
-                    )
-                  : CircleAvatar(
-                      radius: 10,
-                      backgroundColor: AppCardColors.of(card.color),
-                    ),
+              leading: CircleAvatar(
+                radius: 10,
+                backgroundColor: AppCardColors.of(card.color),
+              ),
               title: Text(
                 card.title.isEmpty ? 'Без названия' : card.title,
                 maxLines: 1,
@@ -759,8 +736,7 @@ Widget _tilesBody(
   );
 }
 
-/// Квадратная плитка: либо картинка целиком без текста,
-/// либо монотонный выбранный цвет с названием по центру тела плитки.
+/// Квадратная плитка: монотонный выбранный цвет с названием по центру.
 class _TileCard extends StatelessWidget {
   const _TileCard({required this.card});
 
@@ -781,24 +757,22 @@ class _TileCard extends StatelessWidget {
         child: InkWell(
           onTap: () => CardEditorDialog.show(context,
               card: card, sectionId: card.sectionId),
-          child: card.imagePath != null
-              ? CardImage(card: card, fit: BoxFit.contain, showTitle: false)
-              : Container(
-                  color: color,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    card.title.isEmpty ? 'Без названия' : card.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
+          child: Container(
+            color: color,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              card.title.isEmpty ? 'Без названия' : card.title,
+              textAlign: TextAlign.center,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: textColor,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ),
       ),
     );

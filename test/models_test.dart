@@ -11,7 +11,6 @@ void main() {
     'description': 'Описание',
     'status': 'todo',
     'color': 'grey',
-    'image_path': null,
     'created_at': '2026-12-24T10:00:00Z',
     'started_at': null,
     'done_at': null,
@@ -82,12 +81,6 @@ void main() {
       expect(archived.isArchived, true);
       final restored = archived.copyWith(clearArchivedAt: true);
       expect(restored.isArchived, false);
-    });
-
-    test('clearImage убирает картинку', () {
-      final card =
-          TaskCard.fromMap({...baseMap, 'image_path': 'u1/c1.png'});
-      expect(card.copyWith(clearImage: true).imagePath, null);
     });
 
     test('deadline читается, пишется и снимается', () {

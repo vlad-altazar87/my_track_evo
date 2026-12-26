@@ -19,7 +19,6 @@ void main() {
     'description': '',
     'status': 'todo',
     'color': 'grey',
-    'image_path': 'u1/c1.png',
     'position': 0,
     'created_at': '2026-12-24T10:00:00Z',
     'deadline': '2026-12-30T15:00:00Z',
@@ -31,7 +30,6 @@ void main() {
         'sections': [sectionMap],
         'cards': [cardMap],
         'archived': [],
-        'images': {'u1/c1.png': base64Encode([1, 2, 3])},
         ...?extra,
       });
 
@@ -52,14 +50,12 @@ void main() {
       );
     });
 
-    test('записи и пути картинок переписываются на текущего пользователя', () {
+    test('записи переписываются на текущего пользователя', () {
       final data = BackupService.parse(backupJson(), 'u2');
       expect(data.sections.single.userId, 'u2');
       final card = data.cards.single;
       expect(card.userId, 'u2');
-      expect(card.imagePath, 'u2/c1.png');
       expect(card.deadline, DateTime.utc(2026, 12, 30, 15));
-      expect(data.images['u2/c1.png'], [1, 2, 3]);
     });
 
     test('архивные карточки попадают в общий список', () {
@@ -70,11 +66,15 @@ void main() {
       expect(data.cards.where((c) => c.isArchived).length, 1);
     });
 
-    test('битая картинка пропускается, карточка остаётся', () {
+    test('старая копия с картинками импортируется без них', () {
       final data = BackupService.parse(
-          backupJson(extra: {'images': {'u1/c1.png': '!!!'}}), 'u2');
-      expect(data.cards.single.imagePath, 'u2/c1.png');
-      expect(data.images, isEmpty);
+          backupJson(extra: {
+            'images': {'u1/c1.png': base64Encode([1, 2, 3])},
+            'cards': [{...cardMap, 'image_path': 'u1/c1.png'}],
+          }),
+          'u2');
+      expect(data.cards.single.userId, 'u2');
+      expect(data.cards.single.title, 'Карточка');
     });
   });
 }

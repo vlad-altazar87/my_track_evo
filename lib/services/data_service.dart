@@ -101,7 +101,6 @@ class DataService {
           'description': card.description,
           'status': card.status.dbValue,
           'color': card.color,
-          'image_path': card.imagePath,
           'started_at': card.startedAt?.toIso8601String(),
           'done_at': card.doneAt?.toIso8601String(),
           'archived_at': card.archivedAt?.toIso8601String(),

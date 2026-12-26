@@ -4,7 +4,6 @@ import 'package:my_track_evo/models/section.dart';
 import 'package:my_track_evo/models/task_card.dart';
 import 'package:my_track_evo/screens/board_screen.dart';
 import 'package:my_track_evo/services/data_service.dart';
-import 'package:my_track_evo/services/storage_service.dart';
 import 'package:my_track_evo/state/app_state.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -26,7 +25,6 @@ void main() {
         description: '',
         status: status,
         color: 'grey',
-        imagePath: null,
         createdAt: DateTime.utc(2026, 12, 24, 10),
         startedAt: null,
         doneAt: null,
@@ -39,7 +37,7 @@ void main() {
   setUp(() {
     // Клиент создаётся без сети: load() не вызывается, данные задаются напрямую.
     final client = SupabaseClient('https://example.supabase.co', 'test-key');
-    state = AppState(DataService(client), StorageService(client));
+    state = AppState(DataService(client));
     state.sections = [section];
     state.cards = [
       card('c1', CardStatus.todo, 'Задача сделать'),

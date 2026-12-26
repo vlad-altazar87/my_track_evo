@@ -14,7 +14,6 @@ import 'screens/setup_screen.dart';
 import 'services/auth_service.dart';
 import 'services/data_service.dart';
 import 'services/notification_service.dart';
-import 'services/storage_service.dart';
 import 'state/app_state.dart';
 import 'state/theme_provider.dart';
 
@@ -55,15 +54,8 @@ class MyTrackEvoApp extends StatelessWidget {
               create: (_) => AuthService(Supabase.instance.client)),
           Provider<DataService>(
               create: (_) => DataService(Supabase.instance.client)),
-          Provider<StorageService>(
-            create: (_) => StorageService(Supabase.instance.client),
-            dispose: (_, storage) => storage.dispose(),
-          ),
           ChangeNotifierProxyProvider<DataService, AppState>(
-            create: (context) => AppState(
-              context.read<DataService>(),
-              context.read<StorageService>(),
-            ),
+            create: (context) => AppState(context.read<DataService>()),
             update: (_, data, state) => state!,
           ),
           Provider<NotificationService>(

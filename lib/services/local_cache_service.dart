@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -9,7 +8,7 @@ import '../models/task_card.dart';
 
 /// Локальный снимок данных пользователя и очередь офлайн-изменений.
 /// «Грязные» строки при появлении связи отправляются в Supabase (upsert),
-/// удалённые — удаляются (tombstone), картинки — догружаются в Storage.
+/// удалённые — удаляются (tombstone).
 class CacheSnapshot {
   CacheSnapshot({
     List<Section>? sections,
@@ -19,15 +18,13 @@ class CacheSnapshot {
     Set<String>? dirtyCards,
     Set<String>? deletedSections,
     Set<String>? deletedCards,
-    Map<String, String>? pendingImages,
   })  : sections = sections ?? [],
         cards = cards ?? [],
         archived = archived ?? [],
         dirtySections = dirtySections ?? {},
         dirtyCards = dirtyCards ?? {},
         deletedSections = deletedSections ?? {},
-        deletedCards = deletedCards ?? {},
-        pendingImages = pendingImages ?? {};
+        deletedCards = deletedCards ?? {};
 
   List<Section> sections;
   List<TaskCard> cards;
@@ -37,22 +34,17 @@ class CacheSnapshot {
   Set<String> deletedSections;
   Set<String> deletedCards;
 
-  /// Путь в Storage -> локальный файл с байтами, ожидающими загрузки.
-  Map<String, String> pendingImages;
-
   bool get hasPending =>
       dirtySections.isNotEmpty ||
       dirtyCards.isNotEmpty ||
       deletedSections.isNotEmpty ||
-      deletedCards.isNotEmpty ||
-      pendingImages.isNotEmpty;
+      deletedCards.isNotEmpty;
 
   void clearPending() {
     dirtySections.clear();
     dirtyCards.clear();
     deletedSections.clear();
     deletedCards.clear();
-    pendingImages.clear();
   }
 
   Map<String, dynamic> toJson() => {
@@ -63,7 +55,6 @@ class CacheSnapshot {
         'dirtyCards': dirtyCards.toList(),
         'deletedSections': deletedSections.toList(),
         'deletedCards': deletedCards.toList(),
-        'pendingImages': pendingImages,
       };
 
   factory CacheSnapshot.fromJson(Map<String, dynamic> json) => CacheSnapshot(
@@ -83,12 +74,10 @@ class CacheSnapshot {
             (json['deletedSections'] as List? ?? []).cast<String>().toSet(),
         deletedCards:
             (json['deletedCards'] as List? ?? []).cast<String>().toSet(),
-        pendingImages:
-            (json['pendingImages'] as Map? ?? {}).cast<String, String>(),
       );
 }
 
-/// Хранение снимка в файле `<uid>.json` и ожидающих картинок на диске.
+/// Хранение снимка в файле `<uid>.json`.
 class LocalCacheService {
   Directory? _dir;
 
@@ -128,38 +117,5 @@ class LocalCacheService {
     } catch (_) {
       // Кэш — необязательный: без него приложение просто работает онлайн.
     }
-  }
-
-  /// Сохраняет байты картинки, ожидающей загрузки в Storage.
-  /// Возвращает путь локального файла (null при ошибке записи).
-  Future<String?> savePendingImage(
-      String uid, String storagePath, Uint8List bytes) async {
-    try {
-      final dir = await _cacheDir();
-      if (dir == null) return null;
-      final images = Directory('${dir.path}/${uid}_images');
-      await images.create(recursive: true);
-      final name = storagePath.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-      final file = File('${images.path}/$name');
-      await file.writeAsBytes(bytes, flush: true);
-      return file.path;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<Uint8List?> readPendingImage(String filePath) async {
-    try {
-      return await File(filePath).readAsBytes();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> removePendingImage(String filePath) async {
-    try {
-      final file = File(filePath);
-      if (await file.exists()) await file.delete();
-    } catch (_) {}
   }
 }

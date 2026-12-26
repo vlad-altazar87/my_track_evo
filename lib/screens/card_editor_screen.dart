@@ -1,19 +1,10 @@
-import 'dart:io';
-import 'dart:typed_data';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../models/task_card.dart';
-import '../services/clipboard_service.dart';
-import '../services/image_compress_service.dart';
-import '../services/storage_service.dart';
 import '../state/app_state.dart';
-import '../widgets/card_image.dart';
 import '../widgets/color_picker.dart';
 import '../widgets/date_chips.dart';
-import '../widgets/image_viewer.dart';
 
 /// Окно карточки: просмотр, создание и изменение.
 /// Открывается одним кликом по карточке.
@@ -55,9 +46,6 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
   late final TextEditingController _description;
   late CardStatus _status;
   late String _color;
-  Uint8List? _newImage;
-  String _newImageExt = 'png';
-  bool _imageRemoved = false;
   bool _busy = false;
   late bool _inSchedule = widget.card?.inSchedule ?? false;
   DateTime? _deadline;
@@ -81,10 +69,6 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     _description.dispose();
     super.dispose();
   }
-
-  bool get _hasImage =>
-      _newImage != null ||
-      (!_imageRemoved && widget.card?.imagePath != null);
 
   /// Старт по умолчанию для распорядка дня: текущее время + 30 минут,
   /// округлённое вверх до сетки 30 минут; длительность — 30 минут.
@@ -117,76 +101,6 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     setState(() {
       _deadline = DateTime(date.year, date.month, date.day, time.hour, time.minute);
     });
-  }
-
-  Future<void> _pickFromFile() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['jpg', 'jpeg', 'png'],
-    );
-    if (files.isEmpty) return;
-    final file = files.first;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
-    final ext = (file.extension ?? 'png').toLowerCase();
-    await _setNewImage(bytes, ext);
-  }
-
-  /// Сжимает картинку сразу при выборе (сохранение и синхронизация уходят
-  /// быстрее) и принимает только целые JPEG/PNG — битый файл не должен
-  /// попасть в облако под чужим расширением.
-  Future<void> _setNewImage(Uint8List bytes, String ext) async {
-    setState(() => _busy = true);
-    try {
-      final compressed = await compressCardImage(bytes, extension: ext);
-      if (!StorageService.isValidCardImageBytes(compressed.bytes)) {
-        throw const FormatException('файл не является целой картинкой JPEG/PNG');
-      }
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _newImage = compressed.bytes;
-        _newImageExt = compressed.extension;
-        _imageRemoved = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Не удалось добавить картинку: $e')));
-    }
-  }
-
-  /// Открывает картинку в полноэкранном просмотре (Windows и Android).
-  Future<void> _openImageViewer() async {
-    var bytes = _newImage;
-    final path = widget.card?.imagePath;
-    if (bytes == null && path != null && !_imageRemoved) {
-      try {
-        bytes = await context.read<StorageService>().downloadImage(path);
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Не удалось загрузить картинку: $e')),
-          );
-        }
-        return;
-      }
-    }
-    if (bytes == null || !mounted) return;
-    await ImageViewer.show(context, bytes: bytes, title: _title.text.trim());
-  }
-
-  Future<void> _pickFromClipboard() async {
-    final bytes = await ClipboardService().readImage();
-    if (!mounted) return;
-    if (bytes == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('В буфере обмена нет картинки')),
-      );
-      return;
-    }
-    await _setNewImage(bytes, 'png');
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -222,8 +136,6 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
           description: _description.text.trim(),
           status: _status,
           color: _color,
-          imageBytes: _newImage,
-          imageExtension: _newImageExt,
           scheduleStart: _inSchedule ? defStart : null,
           scheduleEnd: _inSchedule ? defEnd : null,
           deadline: _deadline,
@@ -254,12 +166,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
             clearDoneAt: _status != CardStatus.done,
           );
         }
-        await state.saveCard(
-          card,
-          imageBytes: _newImage,
-          imageExtension: _newImageExt,
-          removeImage: _imageRemoved,
-        );
+        await state.saveCard(card);
       }
     });
   }
@@ -360,89 +267,13 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
             minLines: 2,
           ),
           const SizedBox(height: 16),
-          Text('Картинка (JPG или PNG)',
+          Text('Цвет карточки',
               style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          if (_hasImage)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: SizedBox(
-                height: 180,
-                width: double.infinity,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Картинка целиком; клик открывает большой просмотр.
-                    _newImage != null
-                        ? ColoredBox(
-                            color: scheme.surfaceContainerHighest,
-                            child:
-                                Image.memory(_newImage!, fit: BoxFit.contain),
-                          )
-                        : CardImage(
-                            card: card!,
-                            fit: BoxFit.contain,
-                            showTitle: false,
-                          ),
-                    Positioned.fill(
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: _busy ? null : _openImageViewer,
-                          child: const Align(
-                            alignment: Alignment.topRight,
-                            child: Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Icon(Icons.zoom_in, size: 20),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _pickFromFile,
-                icon: const Icon(Icons.folder_open, size: 18),
-                label: const Text('Из проводника'),
-              ),
-              // Вставка из буфера обмена — только на Windows.
-              if (Platform.isWindows)
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _pickFromClipboard,
-                  icon: const Icon(Icons.content_paste, size: 18),
-                  label: const Text('Из буфера обмена'),
-                ),
-              if (_hasImage)
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                            _newImage = null;
-                            _imageRemoved = true;
-                          }),
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  label: const Text('Убрать картинку'),
-                ),
-            ],
+          CardColorPicker(
+            selected: _color,
+            onSelected: (c) => setState(() => _color = c),
           ),
-          if (!_hasImage) ...[
-            const SizedBox(height: 16),
-            Text('Цвет карточки',
-                style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            CardColorPicker(
-              selected: _color,
-              onSelected: (c) => setState(() => _color = c),
-            ),
-          ],
           const SizedBox(height: 16),
           Text('Столбец', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
