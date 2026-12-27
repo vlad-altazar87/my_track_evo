@@ -174,10 +174,10 @@ begin
 end;
 $$;
 
--- Realtime с включённым RLS: чтобы подписка на изменения таблиц получала
--- события, авторизованному пользователю нужна политика на realtime.messages.
--- Без неё канал подписывается, но изменения с других устройств не приходят.
-alter table realtime.messages enable row level security;
-drop policy if exists "realtime_authenticated_receive" on realtime.messages;
-create policy "realtime_authenticated_receive" on realtime.messages
-  for select to authenticated using (true);
+-- Примечание: для postgres_changes (используется приложением) Supabase
+-- проверяет RLS исходных таблиц (cards/sections/notification_settings) —
+-- отдельная политика на realtime.messages не нужна. Не добавляйте ALTER/
+-- POLICY на realtime.messages: таблицей владеет supabase_realtime_admin,
+-- и от роли postgres в SQL Editor это падает с 42501 «must be owner of
+-- table messages». Надёжность синхронизации обеспечивает периодическое
+-- дочитывание на клиенте (AppState._startPolling).
