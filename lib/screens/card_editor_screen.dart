@@ -14,6 +14,8 @@ class CardEditorDialog extends StatefulWidget {
     this.card,
     required this.sectionId,
     this.initialStatus = CardStatus.todo,
+    this.allowSectionChoice = false,
+    this.startInSchedule = false,
   });
 
   /// null — создание новой карточки.
@@ -21,11 +23,19 @@ class CardEditorDialog extends StatefulWidget {
   final String sectionId;
   final CardStatus initialStatus;
 
+  /// Показывать выбор раздела при создании (из распорядка дня).
+  final bool allowSectionChoice;
+
+  /// Новая карточка сразу попадает в распорядок дня.
+  final bool startInSchedule;
+
   static Future<void> show(
     BuildContext context, {
     TaskCard? card,
     required String sectionId,
     CardStatus initialStatus = CardStatus.todo,
+    bool allowSectionChoice = false,
+    bool startInSchedule = false,
   }) {
     return showDialog<void>(
       context: context,
@@ -33,6 +43,8 @@ class CardEditorDialog extends StatefulWidget {
         card: card,
         sectionId: sectionId,
         initialStatus: initialStatus,
+        allowSectionChoice: allowSectionChoice,
+        startInSchedule: startInSchedule,
       ),
     );
   }
@@ -47,7 +59,8 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
   late CardStatus _status;
   late String _color;
   bool _busy = false;
-  late bool _inSchedule = widget.card?.inSchedule ?? false;
+  late bool _inSchedule = widget.card?.inSchedule ?? widget.startInSchedule;
+  late String _sectionId = widget.sectionId;
   DateTime? _deadline;
 
   bool get _isCreate => widget.card == null;
@@ -70,14 +83,11 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     super.dispose();
   }
 
-  /// Старт по умолчанию для распорядка дня: текущее время + 30 минут,
-  /// округлённое вверх до сетки 30 минут; длительность — 30 минут.
-  (int, int) _defaultSchedule() {
-    final now = DateTime.now();
-    final minutes = now.hour * 60 + now.minute;
-    final start = (((minutes + 30) / 30).ceil() * 30).clamp(0, 1410);
-    return (start, start + 30);
-  }
+  /// Старт по умолчанию для распорядка дня: ближайший свободный слот
+  /// (текущее время + 30 минут, округлённое вверх до сетки 30 минут),
+  /// без пересечения с уже занятыми карточками; длительность — 30 минут.
+  (int, int) _defaultSchedule() =>
+      context.read<AppState>().freeScheduleSlot();
 
   /// Выбор даты и времени дедлайна.
   Future<void> _pickDeadline() async {
@@ -131,7 +141,7 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
     await _run(() async {
       if (_isCreate) {
         await state.createCard(
-          sectionId: widget.sectionId,
+          sectionId: _sectionId,
           title: title,
           description: _description.text.trim(),
           status: _status,
@@ -266,6 +276,24 @@ class _CardEditorDialogState extends State<CardEditorDialog> {
             maxLines: 4,
             minLines: 2,
           ),
+          if (widget.allowSectionChoice && _isCreate) ...[
+            const SizedBox(height: 16),
+            Text('Раздел', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              initialValue: _sectionId,
+              decoration: const InputDecoration(labelText: 'Раздел карточки'),
+              items: context
+                  .read<AppState>()
+                  .sections
+                  .map((s) => DropdownMenuItem(
+                      value: s.id, child: Text(s.name)))
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _sectionId = v);
+              },
+            ),
+          ],
           const SizedBox(height: 16),
           Text('Цвет карточки',
               style: Theme.of(context).textTheme.titleSmall),

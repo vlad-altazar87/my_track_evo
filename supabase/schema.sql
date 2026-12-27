@@ -173,3 +173,11 @@ begin
   end if;
 end;
 $$;
+
+-- Realtime с включённым RLS: чтобы подписка на изменения таблиц получала
+-- события, авторизованному пользователю нужна политика на realtime.messages.
+-- Без неё канал подписывается, но изменения с других устройств не приходят.
+alter table realtime.messages enable row level security;
+drop policy if exists "realtime_authenticated_receive" on realtime.messages;
+create policy "realtime_authenticated_receive" on realtime.messages
+  for select to authenticated using (true);

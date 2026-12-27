@@ -88,6 +88,24 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
   }
 
+  /// Создание карточки прямо из распорядка дня: в редакторе можно выбрать
+  /// раздел, карточка сразу попадает на свободный слот шкалы.
+  Future<void> _createCard() async {
+    final state = context.read<AppState>();
+    if (state.sections.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Сначала создайте раздел')),
+      );
+      return;
+    }
+    await CardEditorDialog.show(
+      context,
+      sectionId: state.sections.first.id,
+      allowSectionChoice: true,
+      startInSchedule: true,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -111,6 +129,11 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
             ),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _createCard,
+        icon: const Icon(Icons.add),
+        label: const Text('Карточка'),
       ),
       body: cards.isEmpty
           ? const Center(
@@ -201,7 +224,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                               ),
                             ),
                             for (var i = 0; i < cards.length; i++)
-                              _buildCard(context, cards[i], i),
+                              _buildCard(context, cards[i]),
                           ],
                         ),
                       ),
@@ -214,23 +237,18 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     );
   }
 
-  Widget _buildCard(BuildContext context, TaskCard card, int index) {
+  Widget _buildCard(BuildContext context, TaskCard card) {
     final scheme = Theme.of(context).colorScheme;
     final dragging = _dragCardId == card.id;
     final start = dragging ? _previewStart : card.scheduleStart!;
     final end = dragging ? _previewEnd : card.scheduleEnd!;
     final top = start / 30 * _slotHeight;
     final height = (end - start) / 30 * _slotHeight;
-    final sectionName = context
-        .read<AppState>()
-        .sections
-        .where((s) => s.id == card.sectionId)
-        .map((s) => s.name)
-        .firstOrNull;
+    final isDone = card.status == CardStatus.done;
 
     return Positioned(
       top: top + 1,
-      left: 4.0 + (index % 3) * 14,
+      left: 4,
       right: 4,
       height: height - 2,
       child: Material(
@@ -262,32 +280,24 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                     onVerticalDragEnd: (_) => _dragEnd(),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${_hhmm(start)}–${_hhmm(end)}'
-                            '${sectionName == null ? '' : ' · $sectionName'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                          Flexible(
-                            child: Text(
-                              card.title.isEmpty
-                                  ? 'Без названия'
-                                  : card.title,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall,
-                            ),
-                          ),
-                        ],
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          card.title.isEmpty ? 'Без названия' : card.title,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(
+                                decoration: isDone
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                                color: isDone
+                                    ? scheme.onSurfaceVariant
+                                    : null,
+                              ),
+                        ),
                       ),
                     ),
                   ),

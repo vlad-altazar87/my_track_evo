@@ -54,6 +54,8 @@ class AppState extends ChangeNotifier {
   Timer? _refreshDebounce;
   Timer? _realtimeRetry;
   Timer? _pingTimer;
+  Timer? _pollTimer;
+  Timer? _midnightTimer;
   Timer? _highlightTimer;
   bool _disposed = false;
   bool _syncing = false;
@@ -122,7 +124,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await _loadLocalSettings();
     _startPing();
+    _startPolling();
     await syncNow();
+    await clearScheduleIfNewDay();
+    _scheduleMidnightClear();
     if (!online && sections.isEmpty) {
       error = 'Нет соединения с базой данных';
     }
@@ -161,6 +166,10 @@ class AppState extends ChangeNotifier {
     _channel = null;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _midnightTimer?.cancel();
+    _midnightTimer = null;
     _highlightTimer?.cancel();
     highlightedCardId = null;
     sections = [];
@@ -352,6 +361,8 @@ class AppState extends ChangeNotifier {
       _subscribeRealtime();
       await _flushPending();
       await refresh();
+      await clearScheduleIfNewDay();
+      _scheduleMidnightClear();
     } finally {
       _syncing = false;
     }
@@ -363,6 +374,18 @@ class AppState extends ChangeNotifier {
     _pingTimer?.cancel();
     _pingTimer = Timer.periodic(const Duration(seconds: 15), (_) => _ping());
     _ping();
+  }
+
+  /// Страховка синхронизации: даже если Realtime-канал молча отвалился
+  /// (сон Android, смена сети), периодическое дочитывание сводит данные
+  /// к серверным. Изменения с других устройств приходят не только по
+  /// событию Realtime, но и по этому таймеру.
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (_disposed || _syncing) return;
+      if (online) refresh();
+    });
   }
 
   Future<void> _ping() async {
@@ -745,6 +768,75 @@ class AppState extends ChangeNotifier {
         clearScheduleEnd: end == null,
       ));
 
+  /// Свободный слот распорядка дня для карточки длительностью [duration].
+  /// Стартует с [preferredStart] (по умолчанию — текущее время + 30 минут,
+  /// округлённое вверх до сетки 30 минут) и сдвигается вперёд, пока не
+  /// найдёт промежуток без пересечения с уже занятыми карточками. Если до
+  /// конца суток места нет — ищет с начала суток.
+  (int, int) freeScheduleSlot({int? preferredStart, int duration = 30}) {
+    final now = DateTime.now();
+    final preferred = preferredStart ??
+        (((now.hour * 60 + now.minute + 30) / 30).ceil() * 30);
+    final busy = scheduledCards
+        .map((c) => (c.scheduleStart!, c.scheduleEnd!))
+        .toList();
+    bool overlaps(int s) =>
+        busy.any((b) => s < b.$2 && s + duration > b.$1);
+    var start = ((preferred / 30).round() * 30).clamp(0, 1440 - duration);
+    while (start + duration <= 1440 && overlaps(start)) {
+      start += 30;
+    }
+    if (start + duration > 1440) {
+      start = 0;
+      while (start + duration <= 1440 && overlaps(start)) {
+        start += 30;
+      }
+    }
+    start = start.clamp(0, 1440 - duration);
+    return (start, start + duration);
+  }
+
+  /// Ключ локальной отметки о том, за какой день распорядок уже очищен.
+  static const _scheduleDayKey = 'schedule_cleared_day';
+
+  String _dayStamp(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// Распорядок дня автоматически очищается в 00:00: при смене суток
+  /// снимаем schedule_start/schedule_end со всех карточек. Вызывается при
+  /// старте/возврате из фона и по таймеру в полночь. Отметка о дне хранится
+  /// локально, поэтому очистка происходит один раз в сутки.
+  Future<void> clearScheduleIfNewDay() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final today = _dayStamp(DateTime.now());
+      final last = prefs.getString(_scheduleDayKey);
+      if (last == null) {
+        await prefs.setString(_scheduleDayKey, today);
+        return;
+      }
+      if (last == today) return;
+      final toClear = cards.where((c) => c.inSchedule).toList();
+      for (final c in toClear) {
+        await setCardSchedule(c, null, null);
+      }
+      await prefs.setString(_scheduleDayKey, today);
+    } catch (_) {
+      // Очистка — не критичный путь: при ошибке повторим при следующем старте.
+    }
+  }
+
+  void _scheduleMidnightClear() {
+    _midnightTimer?.cancel();
+    final now = DateTime.now();
+    final nextMidnight = DateTime(now.year, now.month, now.day + 1);
+    _midnightTimer = Timer(nextMidnight.difference(now), () async {
+      if (_disposed) return;
+      await clearScheduleIfNewDay();
+      _scheduleMidnightClear();
+    });
+  }
+
   Future<List<TaskCard>> search(String query) async {
     try {
       final results = await _data.searchCards(query);
@@ -781,6 +873,8 @@ class AppState extends ChangeNotifier {
     _refreshDebounce?.cancel();
     _realtimeRetry?.cancel();
     _pingTimer?.cancel();
+    _pollTimer?.cancel();
+    _midnightTimer?.cancel();
     _highlightTimer?.cancel();
     _channel?.unsubscribe();
     super.dispose();
