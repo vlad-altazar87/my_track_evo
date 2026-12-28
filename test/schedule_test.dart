@@ -1,11 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:my_track_evo/models/notification_settings.dart';
 import 'package:my_track_evo/models/section.dart';
 import 'package:my_track_evo/models/task_card.dart';
 import 'package:my_track_evo/screens/schedule_screen.dart';
 import 'package:my_track_evo/services/data_service.dart';
 import 'package:my_track_evo/state/app_state.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
@@ -98,4 +102,101 @@ void main() {
       expect(text.style?.decoration, TextDecoration.lineThrough);
     });
   });
+
+  group('clearScheduleIfNewDay (согласованная между устройствами)', () {
+    String dayStamp(DateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final today = dayStamp(DateTime.now());
+    final yesterday =
+        dayStamp(DateTime.now().subtract(const Duration(days: 1)));
+
+    late _FakeDataService data;
+    late AppState s;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      data = _FakeDataService();
+      s = AppState(data);
+      s.online = true;
+      s.sections = [section];
+    });
+
+    tearDown(() => s.dispose());
+
+    test('отметка в базе = сегодня — чужое расписание не стирается', () async {
+      data.serverSettings = NotificationSettings(scheduleClearedDay: today);
+      s.cards = [card('c1', CardStatus.todo, 'A', start: 540, end: 600)];
+      await s.clearScheduleIfNewDay();
+      expect(s.cards.single.inSchedule, isTrue);
+      expect(data.upserted, isEmpty);
+      expect(data.markedDays, isEmpty);
+    });
+
+    test('отметка в базе = вчера — расписание очищается, день отмечается',
+        () async {
+      data.serverSettings =
+          NotificationSettings(scheduleClearedDay: yesterday);
+      s.cards = [card('c1', CardStatus.todo, 'A', start: 540, end: 600)];
+      await s.clearScheduleIfNewDay();
+      expect(s.cards.single.inSchedule, isFalse);
+      expect(data.upserted.single.scheduleStart, isNull);
+      expect(data.markedDays, [today]);
+    });
+
+    test('без сети — расписание не стирается', () async {
+      s.online = false;
+      s.cards = [card('c1', CardStatus.todo, 'A', start: 540, end: 600)];
+      await s.clearScheduleIfNewDay();
+      expect(s.cards.single.inSchedule, isTrue);
+      expect(data.upserted, isEmpty);
+    });
+
+    test('ошибка чтения настроек — расписание не стирается', () async {
+      data.offline = true;
+      s.cards = [card('c1', CardStatus.todo, 'A', start: 540, end: 600)];
+      await s.clearScheduleIfNewDay();
+      expect(s.cards.single.inSchedule, isTrue);
+      expect(data.upserted, isEmpty);
+    });
+
+    test('постановка в распорядок отмечает день — очистка его не трогает',
+        () async {
+      s.cards = [card('c1', CardStatus.todo, 'A')];
+      await s.setCardSchedule(s.cards.single, 540, 600);
+      await Future<void>.delayed(Duration.zero);
+      expect(data.markedDays, [today]);
+      await s.clearScheduleIfNewDay();
+      expect(s.cards.single.inSchedule, isTrue);
+      expect(data.upserted.where((c) => c.scheduleStart == null), isEmpty);
+    });
+  });
+}
+
+/// Подмена DataService: сетевые вызовы заменяются записью в списки.
+class _FakeDataService extends DataService {
+  _FakeDataService()
+      : super(SupabaseClient('https://example.supabase.co', 'test-key'));
+
+  NotificationSettings? serverSettings;
+  bool offline = false;
+  final List<TaskCard> upserted = [];
+  final List<String> markedDays = [];
+
+  @override
+  Future<NotificationSettings?> fetchNotificationSettings() async {
+    if (offline) throw const SocketException('offline');
+    return serverSettings;
+  }
+
+  @override
+  Future<void> upsertCard(TaskCard card) async {
+    if (offline) throw const SocketException('offline');
+    upserted.add(card);
+  }
+
+  @override
+  Future<void> markScheduleClearedDay(String day) async {
+    if (offline) throw const SocketException('offline');
+    markedDays.add(day);
+  }
 }

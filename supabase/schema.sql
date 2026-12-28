@@ -88,6 +88,12 @@ create table if not exists public.notification_settings (
   updated_at timestamptz not null default now()
 );
 
+-- Общая для всех устройств отметка дня (yyyy-MM-dd), за который распорядок
+-- актуален или уже очищен. «Очистка в полночь» сверяется с ней, чтобы не
+-- стирать расписание, составленное на другом устройстве. Для баз до v1.6.1.
+alter table public.notification_settings
+  add column if not exists schedule_cleared_day text;
+
 -- Журнал отправленных оповещений (защита от повторной отправки).
 -- due_at: время дедлайна либо начало карточки в распорядке (UTC за сегодня).
 create table if not exists public.notification_log (

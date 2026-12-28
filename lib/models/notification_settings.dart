@@ -10,6 +10,7 @@ class NotificationSettings {
     this.scheduleEmail = false,
     this.schedulePush = true,
     this.tzOffsetMinutes = 0,
+    this.scheduleClearedDay,
   });
 
   /// За сколько минут до дедлайна напоминать.
@@ -26,6 +27,11 @@ class NotificationSettings {
   /// для расчёта времени распорядка дня (шкала задана в локальном времени).
   final int tzOffsetMinutes;
 
+  /// Общая для всех устройств отметка дня (yyyy-MM-dd), за который
+  /// распорядок актуален или уже очищен. «Очистка в полночь» сверяется
+  /// с ней, чтобы не стирать расписание, составленное на другом устройстве.
+  final String? scheduleClearedDay;
+
   factory NotificationSettings.fromMap(Map<String, dynamic> map) =>
       NotificationSettings(
         deadlineRemindMinutes:
@@ -37,6 +43,7 @@ class NotificationSettings {
         scheduleEmail: map['schedule_email'] as bool? ?? false,
         schedulePush: map['schedule_push'] as bool? ?? true,
         tzOffsetMinutes: (map['tz_offset_minutes'] as num?)?.toInt() ?? 0,
+        scheduleClearedDay: map['schedule_cleared_day'] as String?,
       );
 
   Map<String, dynamic> toMap() => {
@@ -47,6 +54,7 @@ class NotificationSettings {
         'schedule_email': scheduleEmail,
         'schedule_push': schedulePush,
         'tz_offset_minutes': tzOffsetMinutes,
+        'schedule_cleared_day': scheduleClearedDay,
       };
 
   NotificationSettings copyWith({
@@ -57,6 +65,7 @@ class NotificationSettings {
     bool? scheduleEmail,
     bool? schedulePush,
     int? tzOffsetMinutes,
+    String? scheduleClearedDay,
   }) =>
       NotificationSettings(
         deadlineRemindMinutes:
@@ -68,5 +77,6 @@ class NotificationSettings {
         scheduleEmail: scheduleEmail ?? this.scheduleEmail,
         schedulePush: schedulePush ?? this.schedulePush,
         tzOffsetMinutes: tzOffsetMinutes ?? this.tzOffsetMinutes,
+        scheduleClearedDay: scheduleClearedDay ?? this.scheduleClearedDay,
       );
 }

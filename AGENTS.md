@@ -106,6 +106,10 @@
     по умолчанию карточка встаёт на текущее время + 30 минут
     (округление вверх до сетки 30 минут, длительность 30 минут),
     перетаскиваются по шкале и растягиваются за нижний край.
+    В 00:00 распорядок автоматически очищается; отметка о дне общая для
+    всех устройств (`notification_settings.schedule_cleared_day`, v1.6.1),
+    поэтому расписание, составленное на одном устройстве, не стирается
+    другим при его первом запуске за день. Без сети очистка не выполняется.
 13. **Вход**: галочка «Запомнить меня» (без неё сессия очищается при
     следующем запуске) и сброс пароля по коду из письма: шаблон Supabase
     «Reset password» должен содержать `{{ .Token }}`; приложение вызывает
@@ -179,7 +183,8 @@ supabase/notifications_setup.sql # pg_cron-расписание (заполни�
   deadline — дедлайн, timestamptz)
 - `notification_settings` (user_id PK, deadline_remind_minutes,
   deadline_email/push, schedule_remind_minutes, schedule_email/push,
-  tz_offset_minutes — смещение пояса устройства для серверных писем)
+  tz_offset_minutes — смещение пояса устройства для серверных писем,
+  schedule_cleared_day — общая отметка дня распорядка, yyyy-MM-dd)
 - `notification_log` (card_id, kind, channel, due_at, unique-ключ;
   пишет только серверная функция, клиент читает свой журнал)
 
@@ -205,7 +210,8 @@ CI-сборки не передают `SUPABASE_URL`/`SUPABASE_ANON_KEY`: исп
 добавьте код `{{ .Token }}` — приложение спрашивает код из письма.
 Для существующих баз выполните весь schema.sql повторно — он идемпотентен
 (добавит schedule_start/schedule_end, deadline, notification_settings,
-notification_log; удалит устаревшую колонку cards.image_path). Для почтовых оповещений разверните Edge Function notify
+notification_log, notification_settings.schedule_cleared_day; удалит
+устаревшую колонку cards.image_path). Для почтовых оповещений разверните Edge Function notify
 и выполните notifications_setup.sql (инструкция в README, «Оповещения»).
 
 Команды (пути к SDK на этой машине: `S:\SDK\flutter`, Android SDK `S:\SDK\android-sdk`):

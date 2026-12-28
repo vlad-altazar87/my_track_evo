@@ -146,10 +146,23 @@ class DataService {
     return row == null ? null : NotificationSettings.fromMap(row);
   }
 
-  Future<void> upsertNotificationSettings(NotificationSettings settings) =>
-      _client
-          .from('notification_settings')
-          .upsert({'user_id': _uid, ...settings.toMap()});
+  Future<void> upsertNotificationSettings(NotificationSettings settings) {
+    final map = <String, dynamic>{'user_id': _uid, ...settings.toMap()};
+    // Не затираем общую отметку дня распорядка, если она ещё не известна
+    // (например, сразу после установки приложения).
+    if (map['schedule_cleared_day'] == null) {
+      map.remove('schedule_cleared_day');
+    }
+    return _client.from('notification_settings').upsert(map);
+  }
+
+  /// Общая для всех устройств отметка дня (yyyy-MM-dd), за который
+  /// распорядок актуален или уже очищен. Upsert меняет только эту колонку.
+  Future<void> markScheduleClearedDay(String day) =>
+      _client.from('notification_settings').upsert({
+        'user_id': _uid,
+        'schedule_cleared_day': day,
+      });
 
   // ---------- Поиск по всем разделам, включая архивы ----------
 

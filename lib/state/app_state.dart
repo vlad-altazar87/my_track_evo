@@ -665,6 +665,7 @@ class AppState extends ChangeNotifier {
     // идёт фоном (очередь с повторами при обрыве сети).
     _replaceCard(card);
     _persist();
+    _protectTodaySchedule(card);
     unawaited(_flushPending());
     return card;
   }
@@ -674,6 +675,7 @@ class AppState extends ChangeNotifier {
     // Применяем локально сразу, синхронизация — фоном.
     _replaceCard(card);
     _persist();
+    _protectTodaySchedule(card);
     unawaited(_flushPending());
   }
 
@@ -796,34 +798,63 @@ class AppState extends ChangeNotifier {
     return (start, start + duration);
   }
 
-  /// Ключ локальной отметки о том, за какой день распорядок уже очищен.
-  static const _scheduleDayKey = 'schedule_cleared_day';
-
   String _dayStamp(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   /// Распорядок дня автоматически очищается в 00:00: при смене суток
   /// снимаем schedule_start/schedule_end со всех карточек. Вызывается при
-  /// старте/возврате из фона и по таймеру в полночь. Отметка о дне хранится
-  /// локально, поэтому очистка происходит один раз в сутки.
+  /// старте/возврате из фона и по таймеру в полночь.
+  ///
+  /// Отметка о дне хранится в базе (notification_settings.schedule_cleared_day)
+  /// и общая для всех устройств. Раньше она хранилась локально, и телефон,
+  /// открытый утром, стирал в облаке расписание, только что составленное
+  /// на десктопе. Без сети не очищаем: устаревший кэш не должен стирать
+  /// облачные данные.
   Future<void> clearScheduleIfNewDay() async {
+    if (!online || _disposed) return;
+    final today = _dayStamp(DateTime.now());
+    if (notificationSettings.scheduleClearedDay == today) return;
+    final NotificationSettings? server;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final today = _dayStamp(DateTime.now());
-      final last = prefs.getString(_scheduleDayKey);
-      if (last == null) {
-        await prefs.setString(_scheduleDayKey, today);
-        return;
-      }
-      if (last == today) return;
-      final toClear = cards.where((c) => c.inSchedule).toList();
-      for (final c in toClear) {
-        await setCardSchedule(c, null, null);
-      }
-      await prefs.setString(_scheduleDayKey, today);
+      server = await _data.fetchNotificationSettings();
     } catch (_) {
-      // Очистка — не критичный путь: при ошибке повторим при следующем старте.
+      return; // нет связи — очистка повторится при следующем старте
     }
+    if (server != null && server.scheduleClearedDay == today) {
+      notificationSettings =
+          notificationSettings.copyWith(scheduleClearedDay: today);
+      _saveLocalSettings();
+      return;
+    }
+    final toClear = cards.where((c) => c.inSchedule).toList();
+    for (final c in toClear) {
+      await setCardSchedule(c, null, null);
+    }
+    await _flushPending();
+    if (!online || _disposed) return;
+    await _markScheduleDay(today);
+  }
+
+  /// Отмечает в базе, что распорядок за [day] актуален (или уже очищен).
+  Future<void> _markScheduleDay(String day) async {
+    try {
+      await _data.markScheduleClearedDay(day);
+      notificationSettings =
+          notificationSettings.copyWith(scheduleClearedDay: day);
+      _saveLocalSettings();
+      _setOnline(true);
+    } catch (e) {
+      if (_isNetworkError(e)) _setOnline(false);
+    }
+  }
+
+  /// Карточку поставили в распорядок — фиксируем день в базе, чтобы другое
+  /// устройство не стирало свежее расписание своей «очисткой в полночь».
+  void _protectTodaySchedule(TaskCard card) {
+    if (!card.inSchedule) return;
+    final today = _dayStamp(DateTime.now());
+    if (notificationSettings.scheduleClearedDay == today) return;
+    unawaited(_markScheduleDay(today));
   }
 
   void _scheduleMidnightClear() {
